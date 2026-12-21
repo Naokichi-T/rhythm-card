@@ -1,4 +1,4 @@
-// お手本の再生（Web Audio API）
+// お手本の再生と、タップ練習の進行（Web Audio API）
 //
 // 「少し先の音を予約する」方式。25ミリ秒ごとに、0.1秒先までの音を予約する。
 // 1ティックずつ時間を進めるので、再生中にテンポを変えてもすぐ反映される。
@@ -13,6 +13,9 @@ const INTERVAL = 25;
 /** 何秒先まで予約するか */
 const AHEAD = 0.1;
 
+/** タップ練習のときは、早めのタップも判定できるように少し先まで予約する */
+const AHEAD_TAP = 0.25;
+
 /**
  * 再生を始める関数
  * @param {object} options
@@ -21,9 +24,12 @@ const AHEAD = 0.1;
  * @param {() => string} options.getSound "clap"（手拍子）か "long"（伸ばす音）を返す関数
  * @param {() => boolean} options.getMetronome メトロノームを鳴らすかを返す関数
  * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数
- * @returns {() => void} 再生を止める関数
+ * @param {object} [options.tap] タップ練習のときだけ渡す（お手本は鳴らさない）
+ * @param {(bar: number, time: number) => void} options.tap.onBar 小節の始まりが決まったら呼ぶ
+ * @param {(bar: number, time: number) => void} options.tap.onOnset 叩く音の時刻が決まったら呼ぶ
+ * @param {(bar: number) => void} options.tap.onBarEnd 小節が終わって判定できるようになったら呼ぶ
  */
-export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat }) {
+export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, tap }) {
   // iPadなどで音が出なくなるのを防ぐため、再生のたびに音の仕組みを作り直す
   // audioSession は一部のブラウザ（Safari）だけの機能なので、型のチェックを外して使う
   const session = /** @type {any} */ (navigator).audioSession;
@@ -40,22 +46,32 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat })
 
   /** 次の0.1秒に入る音を予約する関数 */
   function schedule() {
-    while (time < ctx.currentTime + AHEAD) {
+    while (time < ctx.currentTime + (tap ? AHEAD_TAP : AHEAD)) {
       const secondsPerTick = 60 / getTempo() / BEAT;
       const countIn = tick < 0;
       const position = countIn ? tick + BAR : tick % BAR;
+      const bar = Math.floor(tick / BAR);
+
+      // タップ練習：小節の始まりを知らせる。前の小節は少し待ってから判定する
+      if (tap && !countIn && position === 0) {
+        tap.onBar(bar, time);
+        if (bar > 0) later(time + 0.2, () => tap.onBarEnd(bar - 1));
+      }
 
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
       if (position % BEAT === 0) {
-        if (countIn || getMetronome()) click(ctx, time, position === 0);
-        notify(position / BEAT, countIn, time);
+        // タップ練習では、メトロノームを必ず鳴らす
+        if (countIn || tap || getMetronome()) click(ctx, time, position === 0);
+        const beat = position / BEAT;
+        later(time, () => onBeat(beat, countIn));
       }
 
       // お手本の音（休符は鳴らさない）
       if (!countIn) {
         for (const n of notes) {
           if (n.start !== position || n.rest) continue;
-          if (getSound() === "long") tone(ctx, time, n.ticks * secondsPerTick);
+          if (tap) tap.onOnset(bar, time);
+          else if (getSound() === "long") tone(ctx, time, n.ticks * secondsPerTick);
           else clap(ctx, time, noise);
         }
       }
@@ -66,16 +82,15 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat })
   }
 
   /**
-   * 音が鳴る時刻に合わせて、画面に拍を知らせる関数
-   * @param {number} beat 何拍目か（0から）
-   * @param {boolean} countIn カウントイン中かどうか
-   * @param {number} at 音が鳴る時刻（秒）
+   * 指定した時刻になったら関数を呼ぶ関数
+   * @param {number} at 呼ぶ時刻（秒）
+   * @param {() => void} action 呼ぶ関数
    */
-  function notify(beat, countIn, at) {
+  function later(at, action) {
     const timer = setTimeout(
       () => {
         timers.delete(timer);
-        onBeat(beat, countIn);
+        action();
       },
       Math.max(0, (at - ctx.currentTime) * 1000),
     );
@@ -85,12 +100,37 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat })
   schedule();
   const loop = setInterval(schedule, INTERVAL);
 
+  /**
+   * タップした瞬間に「耳に聞こえていた音の時刻」を調べる関数
+   * @param {number} stamp タップのイベントの時刻（ミリ秒）
+   */
+  function heardTime(stamp) {
+    const output = ctx.getOutputTimestamp?.();
+    if (output?.contextTime && output.performanceTime) {
+      return output.contextTime + (stamp - output.performanceTime) / 1000;
+    }
+    // 調べられないブラウザでは、出力の遅れを引いて計算する
+    const delay = ctx.outputLatency || ctx.baseLatency || 0;
+    return ctx.currentTime - (performance.now() - stamp) / 1000 - delay;
+  }
+
+  /** タップしたときの短い音を鳴らす関数 */
+  function pop() {
+    const osc = ctx.createOscillator();
+    osc.frequency.value = 660;
+    osc.connect(envelope(ctx, ctx.currentTime, 0.5, 0.08));
+    osc.start();
+    osc.stop(ctx.currentTime + 0.09);
+  }
+
   /** 再生を止める関数 */
-  return function stop() {
+  function stop() {
     clearInterval(loop);
     timers.forEach(clearTimeout);
     ctx.close();
-  };
+  }
+
+  return { stop, heardTime, pop };
 }
 
 /**

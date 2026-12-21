@@ -8,6 +8,10 @@
   import { LEVELS, toUnits } from "#lib/cards.js";
   import { toNotes } from "#lib/rhythm.js";
   import { startPlayer } from "#lib/player.js";
+  import { createJudge } from "#lib/judge.js";
+  import TapPad from "#lib/TapPad.svelte";
+
+  /** @import { Summary } from "#lib/judge.js" */
 
   let screen = $state("top");
 
@@ -28,8 +32,18 @@
   let playing = $state(false);
   let activeBeat = $state(-1);
   let countNumber = $state(0);
-  /** @type {(() => void) | null} 再生を止める関数（止まっているときは null） */
-  let stopPlayer = null;
+  /** @type {ReturnType<typeof startPlayer> | null} 再生の操作（止まっているときは null） */
+  let player = null;
+
+  // タップ練習の状態
+  let tapping = $state(false);
+  let tapSound = $state(true);
+  let feedback = $state("");
+  let result = $state(/** @type {Summary | null} */ (null));
+  /** タイミングの補正（ミリ秒）。端末の音の遅れを打ち消す */
+  let offset = $state(loadOffset());
+  /** @type {ReturnType<typeof createJudge> | null} */
+  let judge = null;
 
   const units = $derived(screen === "card" ? toUnits(LEVELS[level].cards[order[position]]) : []);
 
@@ -55,6 +69,7 @@
   /** 次のカードへ進む関数（最後まで行ったら、順番のときは次のレベルへ） */
   function next() {
     stop();
+    result = null;
     if (position < order.length - 1) {
       position += 1;
       return;
@@ -67,14 +82,25 @@
   /** 前のカードへ戻る関数 */
   function previous() {
     stop();
+    result = null;
     if (position > 0) position -= 1;
   }
 
-  /** 再生を始める関数 */
-  function play() {
+  /**
+   * 再生かタップ練習を始める関数
+   * @param {boolean} practice true ならタップ練習
+   */
+  function play(practice) {
     stop();
     playing = true;
-    stopPlayer = startPlayer({
+    tapping = practice;
+    feedback = "";
+    if (practice) result = null;
+
+    const current = practice ? createJudge() : null;
+    judge = current;
+
+    player = startPlayer({
       notes: toNotes(units),
       getTempo: () => tempo,
       getSound: () => sound,
@@ -83,14 +109,23 @@
         countNumber = countIn ? beat + 1 : 0;
         activeBeat = countIn ? -1 : beat;
       },
+      tap: current
+        ? {
+            onBar: current.addBar,
+            onOnset: current.addOnset,
+            onBarEnd: (bar) => (result = current.summary(bar)),
+          }
+        : undefined,
     });
   }
 
   /** 再生を止める関数 */
   function stop() {
-    stopPlayer?.();
-    stopPlayer = null;
+    player?.stop();
+    player = null;
+    judge = null;
     playing = false;
+    tapping = false;
     activeBeat = -1;
     countNumber = 0;
   }
@@ -101,6 +136,50 @@
    */
   function changeTempo(amount) {
     tempo = Math.min(160, Math.max(40, tempo + amount));
+  }
+
+  /**
+   * タップしたときの関数
+   * @param {number} stamp タップのイベントの時刻（ミリ秒）
+   */
+  function handleTap(stamp) {
+    if (!player || !judge) return;
+    if (tapSound) player.pop();
+
+    const kind = judge.tap(player.heardTime(stamp) - offset / 1000);
+    if (kind) feedback = kind;
+  }
+
+  /**
+   * スペースキーでもタップできるようにする関数（パソコン用）
+   * @param {KeyboardEvent} event
+   */
+  function handleKey(event) {
+    if (!tapping || event.code !== "Space") return;
+    event.preventDefault();
+    if (!event.repeat) handleTap(event.timeStamp);
+  }
+
+  /** 保存してあるタイミングの補正を読み込む関数 */
+  function loadOffset() {
+    try {
+      return Number(localStorage.getItem("rhythm-card:offset")) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * タイミングの補正を変えて保存する関数
+   * @param {number} value ミリ秒
+   */
+  function saveOffset(value) {
+    offset = Math.max(-300, Math.min(300, value));
+    try {
+      localStorage.setItem("rhythm-card:offset", String(offset));
+    } catch {
+      // 保存できないブラウザでは、今回だけ使う
+    }
   }
 
   onDestroy(stop);
@@ -119,6 +198,8 @@
     <strong>{tempo}</strong>
   </div>
 {/snippet}
+
+<svelte:window onkeydown={handleKey} />
 
 <main>
   {#if screen === "top"}
@@ -155,25 +236,62 @@
 
     <p class="count">{countNumber || ""}</p>
 
-    <div class="row">
-      <button onclick={previous} disabled={position === 0}>前へ</button>
-      <button class="main" onclick={() => (playing ? stop() : play())}>
-        {playing ? "■ 止める" : "▶ 聴く"}
-      </button>
-      <button onclick={next}>次へ</button>
-    </div>
+    {#if tapping}
+      <!-- タップ練習中：叩くことに集中できるように、ほかの操作は隠す -->
+      <TapPad {feedback} {result} ontap={handleTap} />
+      <div class="row">
+        <button class="main" onclick={stop}>■ 止める</button>
+        <button class={{ selected: tapSound }} onclick={() => (tapSound = !tapSound)}> タップ音 </button>
+      </div>
+    {:else}
+      <div class="row">
+        <button onclick={previous} disabled={position === 0}>前へ</button>
+        <button class="main" onclick={() => (playing ? stop() : play(false))}>
+          {playing ? "■ 止める" : "▶ 聴く"}
+        </button>
+        <button onclick={next}>次へ</button>
+      </div>
+      <div class="row">
+        <button class="main tap" onclick={() => play(true)}>👏 叩く</button>
+      </div>
 
-    {@render tempoControl()}
+      {#if result}
+        <!-- 止めたあとに、最後の小節の結果と補正のボタンを出す -->
+        <div class="result">
+          <p>
+            前回：<strong>{result.score}点</strong>
+            {#if result.average !== null}
+              （平均 {result.average > 0 ? "+" : ""}{result.average}ミリ秒）
+            {/if}
+          </p>
+          <div class="row">
+            {#if result.average !== null}
+              <button
+                onclick={() => {
+                  saveOffset(offset + (result?.average ?? 0));
+                  result = null;
+                }}>このずれを補正する</button
+              >
+            {/if}
+            {#if offset !== 0}
+              <button onclick={() => saveOffset(0)}>補正を戻す（今 {offset}）</button>
+            {/if}
+          </div>
+        </div>
+      {/if}
 
-    <div class="row">
-      <button class={{ selected: sound === "clap" }} onclick={() => (sound = "clap")}>手拍子</button>
-      <button class={{ selected: sound === "long" }} onclick={() => (sound = "long")}>伸ばす音</button>
-      <button class={{ selected: metronome }} onclick={() => (metronome = !metronome)}> メトロノーム </button>
-    </div>
-    <div class="row">
-      <button class={{ selected: showMarks }} onclick={() => (showMarks = !showMarks)}>×とマス目</button>
-      <button class={{ selected: showReading }} onclick={() => (showReading = !showReading)}> 読み方 </button>
-    </div>
+      {@render tempoControl()}
+
+      <div class="row">
+        <button class={{ selected: sound === "clap" }} onclick={() => (sound = "clap")}>手拍子</button>
+        <button class={{ selected: sound === "long" }} onclick={() => (sound = "long")}>伸ばす音</button>
+        <button class={{ selected: metronome }} onclick={() => (metronome = !metronome)}> メトロノーム </button>
+      </div>
+      <div class="row">
+        <button class={{ selected: showMarks }} onclick={() => (showMarks = !showMarks)}>×とマス目</button>
+        <button class={{ selected: showReading }} onclick={() => (showReading = !showReading)}> 読み方 </button>
+      </div>
+    {/if}
   {/if}
 </main>
 
@@ -246,6 +364,12 @@
     height: 2.4rem;
     margin: 8px 0 0;
     font-size: 2rem;
+  }
+  .tap {
+    min-width: 240px;
+  }
+  .result p {
+    margin: 8px 0 0;
   }
   .tempo input {
     flex: 1;
