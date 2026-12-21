@@ -39,9 +39,10 @@
   let tapping = $state(false);
   let tapSound = $state(true);
   let feedback = $state("");
+  let lengthFeedback = $state("");
+  /** 4分音符以上は、押している長さも判定する */
+  let judgeLength = $state(true);
   let result = $state(/** @type {Summary | null} */ (null));
-  /** タイミングの補正（ミリ秒）。端末の音の遅れを打ち消す */
-  let offset = $state(loadOffset());
   /** @type {ReturnType<typeof createJudge> | null} */
   let judge = null;
 
@@ -95,6 +96,7 @@
     playing = true;
     tapping = practice;
     feedback = "";
+    lengthFeedback = "";
     if (practice) result = null;
 
     const current = practice ? createJudge() : null;
@@ -112,7 +114,7 @@
       tap: current
         ? {
             onBar: current.addBar,
-            onOnset: current.addOnset,
+            onOnset: (bar, time, duration) => current.addOnset(bar, time, judgeLength ? duration : 0),
             onBarEnd: (bar) => (result = current.summary(bar)),
           }
         : undefined,
@@ -139,15 +141,32 @@
   }
 
   /**
-   * タップしたときの関数
-   * @param {number} stamp タップのイベントの時刻（ミリ秒）
+   * 押したときの関数
+   * @param {number} stamp イベントの時刻（ミリ秒）
+   * @param {number | string} id どの指（キー）か
    */
-  function handleTap(stamp) {
+  function handlePress(stamp, id) {
     if (!player || !judge) return;
-    if (tapSound) player.pop();
+    if (tapSound) player.hold(id);
 
-    const kind = judge.tap(player.heardTime(stamp) - offset / 1000);
-    if (kind) feedback = kind;
+    const kind = judge.press(player.heardTime(stamp), id);
+    if (kind) {
+      feedback = kind;
+      lengthFeedback = "";
+    }
+  }
+
+  /**
+   * 指を離したときの関数
+   * @param {number} stamp イベントの時刻（ミリ秒）
+   * @param {number | string} id どの指（キー）か
+   */
+  function handleRelease(stamp, id) {
+    if (!player || !judge) return;
+    player.release(id);
+
+    const kind = judge.release(player.heardTime(stamp), id);
+    if (kind) lengthFeedback = kind;
   }
 
   /**
@@ -157,29 +176,17 @@
   function handleKey(event) {
     if (!tapping || event.code !== "Space") return;
     event.preventDefault();
-    if (!event.repeat) handleTap(event.timeStamp);
-  }
-
-  /** 保存してあるタイミングの補正を読み込む関数 */
-  function loadOffset() {
-    try {
-      return Number(localStorage.getItem("rhythm-card:offset")) || 0;
-    } catch {
-      return 0;
-    }
+    if (!event.repeat) handlePress(event.timeStamp, "space");
   }
 
   /**
-   * タイミングの補正を変えて保存する関数
-   * @param {number} value ミリ秒
+   * スペースキーを離したときの関数
+   * @param {KeyboardEvent} event
    */
-  function saveOffset(value) {
-    offset = Math.max(-300, Math.min(300, value));
-    try {
-      localStorage.setItem("rhythm-card:offset", String(offset));
-    } catch {
-      // 保存できないブラウザでは、今回だけ使う
-    }
+  function handleKeyUp(event) {
+    if (!tapping || event.code !== "Space") return;
+    event.preventDefault();
+    handleRelease(event.timeStamp, "space");
   }
 
   onDestroy(stop);
@@ -199,7 +206,7 @@
   </div>
 {/snippet}
 
-<svelte:window onkeydown={handleKey} />
+<svelte:window onkeydown={handleKey} onkeyup={handleKeyUp} />
 
 <main>
   {#if screen === "top"}
@@ -238,7 +245,7 @@
 
     {#if tapping}
       <!-- タップ練習中：叩くことに集中できるように、ほかの操作は隠す -->
-      <TapPad {feedback} {result} ontap={handleTap} />
+      <TapPad {feedback} {lengthFeedback} {result} onpress={handlePress} onrelease={handleRelease} />
       <div class="row">
         <button class="main" onclick={stop}>■ 止める</button>
         <button class={{ selected: tapSound }} onclick={() => (tapSound = !tapSound)}> タップ音 </button>
@@ -253,10 +260,11 @@
       </div>
       <div class="row">
         <button class="main tap" onclick={() => play(true)}>👏 叩く</button>
+        <button class={{ selected: judgeLength }} onclick={() => (judgeLength = !judgeLength)}> 長さも判定 </button>
       </div>
 
       {#if result}
-        <!-- 止めたあとに、最後の小節の結果と補正のボタンを出す -->
+        <!-- 止めたあとに、最後の小節の結果を出す -->
         <div class="result">
           <p>
             前回：<strong>{result.score}点</strong>
@@ -264,19 +272,6 @@
               （平均 {result.average > 0 ? "+" : ""}{result.average}ミリ秒）
             {/if}
           </p>
-          <div class="row">
-            {#if result.average !== null}
-              <button
-                onclick={() => {
-                  saveOffset(offset + (result?.average ?? 0));
-                  result = null;
-                }}>このずれを補正する</button
-              >
-            {/if}
-            {#if offset !== 0}
-              <button onclick={() => saveOffset(0)}>補正を戻す（今 {offset}）</button>
-            {/if}
-          </div>
         </div>
       {/if}
 
@@ -366,7 +361,7 @@
     font-size: 2rem;
   }
   .tap {
-    min-width: 240px;
+    min-width: 200px;
   }
   .result p {
     margin: 8px 0 0;

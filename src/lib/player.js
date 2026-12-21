@@ -14,7 +14,7 @@ const INTERVAL = 25;
 const AHEAD = 0.1;
 
 /** タップ練習のときは、早めのタップも判定できるように少し先まで予約する */
-const AHEAD_TAP = 0.25;
+const AHEAD_TAP = 0.35;
 
 /**
  * 再生を始める関数
@@ -26,7 +26,8 @@ const AHEAD_TAP = 0.25;
  * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数
  * @param {object} [options.tap] タップ練習のときだけ渡す（お手本は鳴らさない）
  * @param {(bar: number, time: number) => void} options.tap.onBar 小節の始まりが決まったら呼ぶ
- * @param {(bar: number, time: number) => void} options.tap.onOnset 叩く音の時刻が決まったら呼ぶ
+ * @param {(bar: number, time: number, duration: number) => void} options.tap.onOnset
+ *   叩く音の時刻が決まったら呼ぶ。duration は4分音符以上なら長さ（秒）、短い音は0
  * @param {(bar: number) => void} options.tap.onBarEnd 小節が終わって判定できるようになったら呼ぶ
  */
 export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, tap }) {
@@ -55,7 +56,7 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, t
       // タップ練習：小節の始まりを知らせる。前の小節は少し待ってから判定する
       if (tap && !countIn && position === 0) {
         tap.onBar(bar, time);
-        if (bar > 0) later(time + 0.2, () => tap.onBarEnd(bar - 1));
+        if (bar > 0) later(time + 0.3, () => tap.onBarEnd(bar - 1));
       }
 
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
@@ -70,8 +71,11 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, t
       if (!countIn) {
         for (const n of notes) {
           if (n.start !== position || n.rest) continue;
-          if (tap) tap.onOnset(bar, time);
-          else if (getSound() === "long") tone(ctx, time, n.ticks * secondsPerTick);
+          if (tap) {
+            // 長さを判定するのは4分音符以上だけ
+            const duration = n.ticks >= BEAT ? n.ticks * secondsPerTick : 0;
+            tap.onOnset(bar, time, duration);
+          } else if (getSound() === "long") tone(ctx, time, n.ticks * secondsPerTick);
           else clap(ctx, time, noise);
         }
       }
@@ -114,13 +118,43 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, t
     return ctx.currentTime - (performance.now() - stamp) / 1000 - delay;
   }
 
-  /** タップしたときの短い音を鳴らす関数 */
-  function pop() {
+  /** @type {Map<number | string, { osc: OscillatorNode, gain: GainNode }>} 押している間鳴っている音 */
+  const held = new Map();
+
+  /**
+   * 押している間、伸びる音を鳴らし始める関数
+   * @param {number | string} id どの指（キー）か
+   */
+  function hold(id) {
+    release(id);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.35, ctx.currentTime + 0.01);
+    gain.connect(ctx.destination);
+
     const osc = ctx.createOscillator();
+    osc.type = "triangle";
     osc.frequency.value = 660;
-    osc.connect(envelope(ctx, ctx.currentTime, 0.5, 0.08));
+    osc.connect(gain);
     osc.start();
-    osc.stop(ctx.currentTime + 0.09);
+    held.set(id, { osc, gain });
+  }
+
+  /**
+   * 指を離したときに音を止める関数
+   * @param {number | string} id どの指（キー）か
+   */
+  function release(id) {
+    const sound = held.get(id);
+    if (!sound) return;
+    held.delete(id);
+
+    // すぐ離しても聞こえるように、少しだけ鳴らしてから消す
+    const end = ctx.currentTime + 0.06;
+    sound.gain.gain.setValueAtTime(0.35, end);
+    sound.gain.gain.linearRampToValueAtTime(0, end + 0.03);
+    sound.osc.stop(end + 0.04);
   }
 
   /** 再生を止める関数 */
@@ -130,7 +164,7 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, t
     ctx.close();
   }
 
-  return { stop, heardTime, pop };
+  return { stop, heardTime, hold, release };
 }
 
 /**
