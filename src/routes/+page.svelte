@@ -3,6 +3,7 @@
 	screen が "top" のときは設定の画面、"card" のときは出題の練習、"quiz" は聴き当て、"make" は自分で作る画面を出す。
 -->
 <script>
+  import { onMount } from "svelte";
   import "#lib/common.css";
   import PracticePanel from "#lib/PracticePanel.svelte";
   import Editor from "#lib/Editor.svelte";
@@ -12,24 +13,23 @@
   import { generateCard } from "#lib/generate.js";
   import { METERS } from "#lib/meters.js";
   import { buildFromUnits } from "#lib/rhythm.js";
-  import { settings } from "#lib/settings.svelte.js";
+  import { settings, loadSettings, saveSettings, resetSettings } from "#lib/settings.svelte.js";
 
   let screen = $state("top");
 
-  // 出題の設定
-  /** 練習の種類："normal"（叩く・聴く）、"mane"（まねっこ）、"quiz"（聴き当て） */
-  let kind = $state("normal");
-  /** 苦手な型を多めに出すか（自動生成と聴き当て） */
-  let weakOn = $state(false);
+  /** 保存した設定を読み込んだか（読み込む前に、最初の値で上書き保存しないため） */
+  let loaded = $state(false);
   /** 記録を消したときに、表示を作り直すための番号 */
   let weakVersion = $state(0);
-  let level = $state(0);
-  /** 出題の順番："easy"（やさしい順）、"random"（ランダム）、"auto"（自動生成） */
-  let order = $state("easy");
-  /** 1回に練習する小節の数（1か2） */
-  let bars = $state(1);
-  /** タイありのカードを出すか */
-  let tie = $state(false);
+
+  // 画面が出たら設定を読み込んで、その後は変わるたびに保存する
+  onMount(() => {
+    loadSettings();
+    loaded = true;
+  });
+  $effect(() => {
+    if (loaded) saveSettings();
+  });
 
   // 出題の状態：pool は出す順に並べたカード、position は今何枚目か
   // 自動生成のときは、pool に作った問題を順にためていく（［前へ］で戻れる）
@@ -40,7 +40,7 @@
   const card = $derived(screen === "card" && pool[position] ? buildFromUnits(METERS["4/4"], toUnits(pool[position])) : null);
 
   /** 問題を自動で作る画面かどうか（苦手の設定を出すため） */
-  const generating = $derived(kind === "quiz" || order === "auto");
+  const generating = $derived(settings.kind === "quiz" || settings.order === "auto");
   /** 苦手な型の読み方の一覧（最初の画面に戻るたびに読み直す） */
   const weak = $derived(screen === "top" && generating && weakVersion >= 0 ? weakNames() : []);
 
@@ -56,18 +56,18 @@
    * @param {string} [previous] 直前の問題
    */
   function makeAuto(previous) {
-    return generateCard({ level, bars, tie, previous, boost: weakOn ? weakBoost() : undefined });
+    return generateCard({ level: settings.level, bars: settings.bars, tie: settings.tie, previous, boost: settings.weakOn ? weakBoost() : undefined });
   }
 
   /** カードの並びを作り直す関数 */
   function remake() {
-    pool = order === "auto" ? [makeAuto()] : makePool({ level, bars, tie, random: order === "random" });
+    pool = settings.order === "auto" ? [makeAuto()] : makePool({ level: settings.level, bars: settings.bars, tie: settings.tie, random: settings.order === "random" });
     position = 0;
   }
 
   /** ［始める］を押したときの関数 */
   function begin() {
-    if (kind === "quiz") {
+    if (settings.kind === "quiz") {
       screen = "quiz";
       return;
     }
@@ -81,19 +81,24 @@
       position += 1;
       return;
     }
-    if (order === "auto") {
+    if (settings.order === "auto") {
       // 直前と同じ問題にならないように、今の問題を渡す
       pool.push(makeAuto(pool[position]));
       position += 1;
       return;
     }
-    if (order === "easy") level = (level + 1) % LEVELS.length;
+    if (settings.order === "easy") settings.level = (settings.level + 1) % LEVELS.length;
     remake();
   }
 
   /** 前のカードへ戻る関数 */
   function previous() {
     if (position > 0) position -= 1;
+  }
+
+  /** 設定を最初の状態に戻す関数（苦手の記録と、自分で作ったリズムは消さない） */
+  function reset() {
+    if (confirm("設定を初期状態に戻しますか？\n（苦手の記録と、自分で作ったリズムは残ります）")) resetSettings();
   }
 
   /**
@@ -115,45 +120,45 @@
 
     <h2>練習の種類</h2>
     <div class="row">
-      <button class={{ selected: kind === "normal" }} onclick={() => (kind = "normal")}>叩く・聴く</button>
-      <button class={{ selected: kind === "mane" }} onclick={() => (kind = "mane")}>まねっこ</button>
-      <button class={{ selected: kind === "quiz" }} onclick={() => (kind = "quiz")}>聴き当て</button>
+      <button class={{ selected: settings.kind === "normal" }} onclick={() => (settings.kind = "normal")}>叩く・聴く</button>
+      <button class={{ selected: settings.kind === "mane" }} onclick={() => (settings.kind = "mane")}>まねっこ</button>
+      <button class={{ selected: settings.kind === "quiz" }} onclick={() => (settings.kind = "quiz")}>聴き当て</button>
     </div>
 
     <h2>レベル</h2>
     <div class="column">
       {#each LEVELS as item, i (item.name)}
-        <button class={{ selected: level === i }} onclick={() => (level = i)}>{item.name}</button>
+        <button class={{ selected: settings.level === i }} onclick={() => (settings.level = i)}>{item.name}</button>
       {/each}
     </div>
 
     <!-- 聴き当ては、いつも自動生成なので順番は選ばない -->
-    {#if kind !== "quiz"}
+    {#if settings.kind !== "quiz"}
       <h2>出題の順番</h2>
       <div class="row">
-        <button class={{ selected: order === "easy" }} onclick={() => (order = "easy")}>やさしい順</button>
-        <button class={{ selected: order === "random" }} onclick={() => (order = "random")}>ランダム</button>
-        <button class={{ selected: order === "auto" }} onclick={() => (order = "auto")}>自動生成</button>
+        <button class={{ selected: settings.order === "easy" }} onclick={() => (settings.order = "easy")}>やさしい順</button>
+        <button class={{ selected: settings.order === "random" }} onclick={() => (settings.order = "random")}>ランダム</button>
+        <button class={{ selected: settings.order === "auto" }} onclick={() => (settings.order = "auto")}>自動生成</button>
       </div>
     {/if}
 
     <h2>小節の数</h2>
     <div class="row">
-      <button class={{ selected: bars === 1 }} onclick={() => (bars = 1)}>1小節</button>
-      <button class={{ selected: bars === 2 }} onclick={() => (bars = 2)}>2小節</button>
+      <button class={{ selected: settings.bars === 1 }} onclick={() => (settings.bars = 1)}>1小節</button>
+      <button class={{ selected: settings.bars === 2 }} onclick={() => (settings.bars = 2)}>2小節</button>
     </div>
 
     <h2>タイ</h2>
     <div class="row">
-      <button class={{ selected: !tie }} onclick={() => (tie = false)}>なし</button>
-      <button class={{ selected: tie }} onclick={() => (tie = true)}>あり</button>
+      <button class={{ selected: !settings.tie }} onclick={() => (settings.tie = false)}>なし</button>
+      <button class={{ selected: settings.tie }} onclick={() => (settings.tie = true)}>あり</button>
     </div>
 
     {#if generating}
       <h2>苦手を多めに</h2>
       <div class="row">
-        <button class={{ selected: !weakOn }} onclick={() => (weakOn = false)}>切</button>
-        <button class={{ selected: weakOn }} onclick={() => (weakOn = true)}>入</button>
+        <button class={{ selected: !settings.weakOn }} onclick={() => (settings.weakOn = false)}>切</button>
+        <button class={{ selected: settings.weakOn }} onclick={() => (settings.weakOn = true)}>入</button>
       </div>
       <p class="weak">
         {weak.length ? `今の苦手：${weak.join("、")}` : "苦手の記録はまだありません"}
@@ -175,6 +180,10 @@
 
     <h2>自分でリズムを作る</h2>
     <button onclick={() => (screen = "make")}>自分で作る</button>
+
+    <div class="row reset">
+      <button onclick={reset}>設定を初期状態に戻す</button>
+    </div>
   {:else if screen === "make"}
     <div class="row between">
       <button onclick={() => (screen = "top")}>← 戻る</button>
@@ -184,20 +193,23 @@
   {:else if screen === "quiz"}
     <div class="row between">
       <button onclick={() => (screen = "top")}>← 戻る</button>
-      <span>聴き当て　レベル{level + 1}</span>
+      <span>聴き当て　レベル{settings.level + 1}</span>
     </div>
-    <Quiz {level} {bars} {tie} {weakOn} />
+    <Quiz level={settings.level} bars={settings.bars} tie={settings.tie} weakOn={settings.weakOn} />
   {:else if card}
     <div class="row between">
       <button onclick={() => (screen = "top")}>← 戻る</button>
-      <span>レベル{level + 1}　{order === "auto" ? `${position + 1}問目` : `${position + 1} / ${pool.length}`}</span>
+      <span>レベル{settings.level + 1}　{settings.order === "auto" ? `${position + 1}問目` : `${position + 1} / ${pool.length}`}</span>
     </div>
 
-    <PracticePanel {card} onprev={previous} onnext={next} canprev={position > 0} mane={kind === "mane"} />
+    <PracticePanel {card} onprev={previous} onnext={next} canprev={position > 0} mane={settings.kind === "mane"} />
   {/if}
 </main>
 
 <style>
+  .reset {
+    margin-top: 32px;
+  }
   .weak {
     margin: 4px 0;
     font-size: 0.9rem;
