@@ -7,6 +7,7 @@
   import PracticePanel from "#lib/PracticePanel.svelte";
   import Editor from "#lib/Editor.svelte";
   import { LEVELS, makePool, toUnits } from "#lib/cards.js";
+  import { generateCard } from "#lib/generate.js";
   import { METERS } from "#lib/meters.js";
   import { buildFromUnits } from "#lib/rhythm.js";
   import { settings } from "#lib/settings.svelte.js";
@@ -15,13 +16,15 @@
 
   // 出題の設定
   let level = $state(0);
-  let random = $state(false);
+  /** 出題の順番："easy"（やさしい順）、"random"（ランダム）、"auto"（自動生成） */
+  let order = $state("easy");
   /** 1回に練習する小節の数（1か2） */
   let bars = $state(1);
   /** タイありのカードを出すか */
   let tie = $state(false);
 
   // 出題の状態：pool は出す順に並べたカード、position は今何枚目か
+  // 自動生成のときは、pool に作った問題を順にためていく（［前へ］で戻れる）
   let pool = $state(/** @type {string[]} */ ([]));
   let position = $state(0);
 
@@ -30,7 +33,7 @@
 
   /** カードの並びを作り直す関数 */
   function remake() {
-    pool = makePool({ level, bars, tie, random });
+    pool = order === "auto" ? [generateCard({ level, bars, tie })] : makePool({ level, bars, tie, random: order === "random" });
     position = 0;
   }
 
@@ -40,13 +43,19 @@
     screen = "card";
   }
 
-  /** 次のカードへ進む関数（最後まで行ったら、順番のときは次のレベルへ） */
+  /** 次のカードへ進む関数（最後まで行ったら、自動生成は新しく作り、やさしい順は次のレベルへ） */
   function next() {
     if (position < pool.length - 1) {
       position += 1;
       return;
     }
-    if (!random) level = (level + 1) % LEVELS.length;
+    if (order === "auto") {
+      // 直前と同じ問題にならないように、今の問題を渡す
+      pool.push(generateCard({ level, bars, tie, previous: pool[position] }));
+      position += 1;
+      return;
+    }
+    if (order === "easy") level = (level + 1) % LEVELS.length;
     remake();
   }
 
@@ -81,8 +90,9 @@
 
     <h2>出題の順番</h2>
     <div class="row">
-      <button class={{ selected: !random }} onclick={() => (random = false)}>やさしい順</button>
-      <button class={{ selected: random }} onclick={() => (random = true)}>ランダム</button>
+      <button class={{ selected: order === "easy" }} onclick={() => (order = "easy")}>やさしい順</button>
+      <button class={{ selected: order === "random" }} onclick={() => (order = "random")}>ランダム</button>
+      <button class={{ selected: order === "auto" }} onclick={() => (order = "auto")}>自動生成</button>
     </div>
 
     <h2>小節の数</h2>
@@ -118,7 +128,7 @@
   {:else if card}
     <div class="row between">
       <button onclick={() => (screen = "top")}>← 戻る</button>
-      <span>レベル{level + 1}　{position + 1} / {pool.length}</span>
+      <span>レベル{level + 1}　{order === "auto" ? `${position + 1}問目` : `${position + 1} / ${pool.length}`}</span>
     </div>
 
     <PracticePanel {card} onprev={previous} onnext={next} canprev={position > 0} />

@@ -5,8 +5,11 @@ export const settings = $state({
   tempo: 60,
   /** お手本の音："clap"（手拍子）か "long"（伸ばす音） */
   sound: "clap",
-  /** メトロノームを鳴らすか（お手本を聴くとき） */
-  metronome: true,
+  /**
+   * メトロノーム："off"（なし）、"beat"（拍）、"double"（2倍）
+   * 「叩く」のときは "off" でも拍を鳴らす
+   */
+  metronome: "beat",
   /** ×印とマス目を出すか */
   showMarks: true,
   /** 読み方を出すか */

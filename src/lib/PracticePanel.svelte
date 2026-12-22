@@ -209,7 +209,13 @@
   <div class="row">
     <button class={{ selected: settings.sound === "clap" }} onclick={() => (settings.sound = "clap")}> 手拍子 </button>
     <button class={{ selected: settings.sound === "long" }} onclick={() => (settings.sound = "long")}> 伸ばす音 </button>
-    <button class={{ selected: settings.metronome }} onclick={() => (settings.metronome = !settings.metronome)}> メトロノーム </button>
+  </div>
+  <!-- メトロノーム：なし／拍／2倍（「叩く」のときは「なし」でも拍が鳴る） -->
+  <div class="row">
+    <span>メトロノーム</span>
+    <button class={{ selected: settings.metronome === "off" }} onclick={() => (settings.metronome = "off")}> なし </button>
+    <button class={{ selected: settings.metronome === "beat" }} onclick={() => (settings.metronome = "beat")}> 拍 </button>
+    <button class={{ selected: settings.metronome === "double" }} onclick={() => (settings.metronome = "double")}> 2倍 </button>
   </div>
   <div class="row">
     <button class={{ selected: settings.showMarks }} onclick={() => (settings.showMarks = !settings.showMarks)}> ×とマス目 </button>

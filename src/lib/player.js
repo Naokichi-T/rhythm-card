@@ -22,7 +22,7 @@ const AHEAD_TAP = 0.35;
  * @param {Card} options.card 再生するカード（1小節〜4小節。ぐるぐる繰り返す）
  * @param {() => number} options.getTempo 今のテンポ（1拍あたりの速さ）を返す関数
  * @param {() => string} options.getSound "clap"（手拍子）か "long"（伸ばす音）を返す関数
- * @param {() => boolean} options.getMetronome メトロノームを鳴らすかを返す関数
+ * @param {() => string} options.getMetronome メトロノーム："off"（なし）"beat"（拍）"double"（2倍）を返す関数
  * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数（beat はカードの頭から数えた拍の番号）
  * @param {object} [options.tap] タップ練習のときだけ渡す（お手本は鳴らさない）
  * @param {(bar: number, time: number) => void} options.tap.onBar カードの頭（1周の始まり）が決まったら呼ぶ。bar は何周目か
@@ -43,6 +43,9 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
 
   const meter = card.meter;
 
+  // 「2倍」のときの間のクリックの間隔。ふつうは1拍の半分、6/8は8分音符（1拍に3回）
+  const subTicks = meter.name === "6/8" ? 6 : meter.beatTicks / 2;
+
   // マイナスの位置はカウントイン（1小節ぶん）
   let tick = -meter.barTicks;
   let time = ctx.currentTime + 0.1;
@@ -62,11 +65,18 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
         if (round > 0) later(time + 0.3, () => tap.onBarEnd(round - 1));
       }
 
+      const metronome = getMetronome();
+
+      // 「2倍」のときは、拍と拍の間にも低くて小さい音を鳴らす（カウントインも同じ）
+      if (metronome === "double" && position % subTicks === 0 && position % meter.beatTicks !== 0) {
+        subClick(ctx, time);
+      }
+
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
       if (position % meter.beatTicks === 0) {
         // タップ練習では、メトロノームを必ず鳴らす。小節の頭は高い音
         const barStart = position % meter.barTicks === 0;
-        if (countIn || tap || getMetronome()) click(ctx, time, barStart);
+        if (countIn || tap || metronome !== "off") click(ctx, time, barStart);
         const beat = position / meter.beatTicks;
         later(time, () => onBeat(beat, countIn));
       }
@@ -253,4 +263,17 @@ function click(ctx, time, first) {
   osc.connect(envelope(ctx, time, 0.25, 0.04));
   osc.start(time);
   osc.stop(time + 0.05);
+}
+
+/**
+ * 拍と拍の間の細かいクリックを鳴らす関数（拍の音より低くて小さい）
+ * @param {AudioContext} ctx
+ * @param {number} time 鳴らす時刻（秒）
+ */
+function subClick(ctx, time) {
+  const osc = ctx.createOscillator();
+  osc.frequency.value = 900;
+  osc.connect(envelope(ctx, time, 0.12, 0.03));
+  osc.start(time);
+  osc.stop(time + 0.04);
 }
