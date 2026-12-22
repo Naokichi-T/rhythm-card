@@ -5,39 +5,49 @@
 
 /**
  * 型の説明（VSCodeが中身を理解して、間違いを教えてくれるようになる）
- * @typedef {{ ticks: number, duration: string, dots: number, rest: boolean, triplet: boolean }} Note 音符・休符
+ * @typedef {{ ticks: number, duration: string, dots: number, rest: boolean, triplet: boolean, tie: boolean }} Note 音符・休符（tie が true なら次の音符とタイでつながる）
  * @typedef {{ reading: string, notes: Note[] }} Unit リズムの部品
- * @typedef {Note & { start: number, unitIndex: number }} PlacedNote 始まりの位置が付いた音符
+ * @typedef {Note & {
+ *   start: number,
+ *   gstart: number,
+ *   bar: number,
+ *   unitIndex: number,
+ *   tiedFromPrev: boolean,
+ *   chainTicks: number
+ * }} PlacedNote 位置が付いた音符（start = 小節の頭から、gstart = カードの頭から。
+ *   tiedFromPrev は前の音符からタイでつながっていること、chainTicks はタイでつながった全体の長さ）
  */
 
 /** 1拍（4分音符）のティック数 */
 export const BEAT = 12;
-
-/** 1小節（4/4拍子）のティック数 */
-export const BAR = BEAT * 4;
 
 /**
  * 音符を1つ作る関数
  * @param {number} ticks 長さ（ティック）
  * @param {string} duration VexFlowの音符の種類（"w" "h" "q" "8" "16"）
  * @param {number} [dots] 付点の数
+ * @returns {Note}
  */
 function note(ticks, duration, dots = 0) {
-  return { ticks, duration, dots, rest: false, triplet: false };
+  return { ticks, duration, dots, rest: false, triplet: false, tie: false };
 }
 
 /**
  * 休符を1つ作る関数
  * @param {number} ticks 長さ（ティック）
  * @param {string} duration VexFlowの音符の種類
+ * @returns {Note}
  */
 function rest(ticks, duration) {
-  return { ticks, duration, dots: 0, rest: true, triplet: false };
+  return { ticks, duration, dots: 0, rest: true, triplet: false, tie: false };
 }
 
-/** 3連符の中の8分音符を作る関数 */
+/**
+ * 3連符の中の8分音符を作る関数
+ * @returns {Note}
+ */
 function triplet() {
-  return { ticks: 4, duration: "8", dots: 0, rest: false, triplet: true };
+  return { ticks: 4, duration: "8", dots: 0, rest: false, triplet: true, tie: false };
 }
 
 /**

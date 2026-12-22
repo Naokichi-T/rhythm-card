@@ -3,9 +3,9 @@
 // 「少し先の音を予約する」方式。25ミリ秒ごとに、0.1秒先までの音を予約する。
 // 1ティックずつ時間を進めるので、再生中にテンポを変えてもすぐ反映される。
 
-import { BAR, BEAT } from "#lib/patterns.js";
+import { BEAT } from "#lib/patterns.js";
 
-/** @import { PlacedNote } from "#lib/patterns.js" */
+/** @import { Card } from "#lib/rhythm.js" */
 
 /** 予約を確認する間隔（ミリ秒） */
 const INTERVAL = 25;
@@ -19,18 +19,18 @@ const AHEAD_TAP = 0.35;
 /**
  * 再生を始める関数
  * @param {object} options
- * @param {PlacedNote[]} options.notes toNotes() で作った音符の配列
- * @param {() => number} options.getTempo 今のテンポを返す関数
+ * @param {Card} options.card 再生するカード（1小節〜4小節。ぐるぐる繰り返す）
+ * @param {() => number} options.getTempo 今のテンポ（1拍あたりの速さ）を返す関数
  * @param {() => string} options.getSound "clap"（手拍子）か "long"（伸ばす音）を返す関数
  * @param {() => boolean} options.getMetronome メトロノームを鳴らすかを返す関数
- * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数
+ * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数（beat はカードの頭から数えた拍の番号）
  * @param {object} [options.tap] タップ練習のときだけ渡す（お手本は鳴らさない）
- * @param {(bar: number, time: number) => void} options.tap.onBar 小節の始まりが決まったら呼ぶ
+ * @param {(bar: number, time: number) => void} options.tap.onBar カードの頭（1周の始まり）が決まったら呼ぶ。bar は何周目か
  * @param {(bar: number, time: number, duration: number) => void} options.tap.onOnset
  *   叩く音の時刻が決まったら呼ぶ。duration は4分音符以上なら長さ（秒）、短い音は0
- * @param {(bar: number) => void} options.tap.onBarEnd 小節が終わって判定できるようになったら呼ぶ
+ * @param {(bar: number) => void} options.tap.onBarEnd 1周が終わって判定できるようになったら呼ぶ
  */
-export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, tap }) {
+export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, tap }) {
   // iPadなどで音が出なくなるのを防ぐため、再生のたびに音の仕組みを作り直す
   // audioSession は一部のブラウザ（Safari）だけの機能なので、型のチェックを外して使う
   const session = /** @type {any} */ (navigator).audioSession;
@@ -41,41 +41,46 @@ export function startPlayer({ notes, getTempo, getSound, getMetronome, onBeat, t
   const noise = createNoise(ctx);
   const timers = new Set();
 
+  const meter = card.meter;
+
   // マイナスの位置はカウントイン（1小節ぶん）
-  let tick = -BAR;
+  let tick = -meter.barTicks;
   let time = ctx.currentTime + 0.1;
 
   /** 次の0.1秒に入る音を予約する関数 */
   function schedule() {
     while (time < ctx.currentTime + (tap ? AHEAD_TAP : AHEAD)) {
-      const secondsPerTick = 60 / getTempo() / BEAT;
+      // テンポは「1拍あたりの速さ」。4/4なら4分音符、6/8なら付点4分音符
+      const secondsPerTick = 60 / getTempo() / meter.beatTicks;
       const countIn = tick < 0;
-      const position = countIn ? tick + BAR : tick % BAR;
-      const bar = Math.floor(tick / BAR);
+      const position = countIn ? tick + meter.barTicks : tick % card.total;
+      const round = Math.floor(tick / card.total);
 
-      // タップ練習：小節の始まりを知らせる。前の小節は少し待ってから判定する
+      // タップ練習：1周の始まりを知らせる。前の周は少し待ってから判定する
       if (tap && !countIn && position === 0) {
-        tap.onBar(bar, time);
-        if (bar > 0) later(time + 0.3, () => tap.onBarEnd(bar - 1));
+        tap.onBar(round, time);
+        if (round > 0) later(time + 0.3, () => tap.onBarEnd(round - 1));
       }
 
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
-      if (position % BEAT === 0) {
-        // タップ練習では、メトロノームを必ず鳴らす
-        if (countIn || tap || getMetronome()) click(ctx, time, position === 0);
-        const beat = position / BEAT;
+      if (position % meter.beatTicks === 0) {
+        // タップ練習では、メトロノームを必ず鳴らす。小節の頭は高い音
+        const barStart = position % meter.barTicks === 0;
+        if (countIn || tap || getMetronome()) click(ctx, time, barStart);
+        const beat = position / meter.beatTicks;
         later(time, () => onBeat(beat, countIn));
       }
 
-      // お手本の音（休符は鳴らさない）
+      // お手本の音（休符と、タイでつながった続きの音は鳴らさない）
       if (!countIn) {
-        for (const n of notes) {
-          if (n.start !== position || n.rest) continue;
+        for (const n of card.notes) {
+          if (n.gstart !== position || n.rest || n.tiedFromPrev) continue;
+          // タイでつながった全体の長さ
+          const seconds = n.chainTicks * secondsPerTick;
           if (tap) {
             // 長さを判定するのは4分音符以上だけ
-            const duration = n.ticks >= BEAT ? n.ticks * secondsPerTick : 0;
-            tap.onOnset(bar, time, duration);
-          } else if (getSound() === "long") tone(ctx, time, n.ticks * secondsPerTick);
+            tap.onOnset(round, time, n.chainTicks >= BEAT ? seconds : 0);
+          } else if (getSound() === "long") tone(ctx, time, seconds);
           else clap(ctx, time, noise);
         }
       }
