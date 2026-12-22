@@ -5,8 +5,12 @@
 // そのため、画面や再生の側は、用意したカードと同じように扱える。
 
 import { PATTERNS, BEAT } from "#lib/patterns.js";
+import { toUnits } from "#lib/cards.js";
+import { buildFromUnits } from "#lib/rhythm.js";
+import { METERS } from "#lib/meters.js";
 
 /** @typedef {keyof typeof PATTERNS} Key 部品の名前 */
+/** @typedef {Partial<Record<string, number>>} Boost 苦手な部品を何倍出やすくするか */
 
 /** レベルごとに新しく出てくる部品（下のレベルの部品も混ぜて使う） */
 /** @type {Key[][]} */
@@ -52,13 +56,15 @@ function fits(key, beat) {
 /**
  * 出やすさに合わせて、部品を1つ選ぶ関数
  * @param {Key[]} keys 候補
+ * @param {Boost} [boost] 苦手の倍率
  * @returns {Key}
  */
-function pick(keys) {
-  const total = keys.reduce((sum, key) => sum + (WEIGHTS[key] ?? 3), 0);
-  let left = Math.random() * total;
+function pick(keys, boost) {
+  /** @param {Key} key */
+  const weight = (key) => (WEIGHTS[key] ?? 3) * (boost?.[key] ?? 1);
+  let left = Math.random() * keys.reduce((sum, key) => sum + weight(key), 0);
   for (const key of keys) {
-    left -= WEIGHTS[key] ?? 3;
+    left -= weight(key);
     if (left < 0) return key;
   }
   return keys[keys.length - 1];
@@ -68,9 +74,10 @@ function pick(keys) {
  * 1小節ぶんの部品を並べる関数
  * そのレベルの新しい部品が入っていて、休符が多すぎないものができるまで作り直す。
  * @param {number} level レベル（0から）
+ * @param {Boost} [boost] 苦手の倍率
  * @returns {Key[]}
  */
-function makeBar(level) {
+function makeBar(level, boost) {
   const usable = NEW_UNITS.slice(0, level + 1).flat();
 
   while (true) {
@@ -78,18 +85,28 @@ function makeBar(level) {
     const keys = [];
     let beat = 0;
     while (beat < BEATS) {
-      const key = pick(usable.filter((k) => fits(k, beat)));
+      const key = pick(
+        usable.filter((k) => fits(k, beat)),
+        boost,
+      );
       keys.push(key);
       beat += beatsOf(key);
     }
 
     const hasNew = keys.some((k) => NEW_UNITS[level].includes(k));
-    const restTicks = keys
-      .flatMap((k) => PATTERNS[k].notes)
-      .filter((n) => n.rest)
-      .reduce((sum, n) => sum + n.ticks, 0);
-    if (hasNew && restTicks <= MAX_REST) return keys;
+    if (hasNew && restTicks(keys) <= MAX_REST) return keys;
   }
+}
+
+/**
+ * 休符の長さの合計を調べる関数
+ * @param {Key[]} keys
+ */
+function restTicks(keys) {
+  return keys
+    .flatMap((k) => PATTERNS[k].notes)
+    .filter((n) => n.rest)
+    .reduce((sum, n) => sum + n.ticks, 0);
 }
 
 /**
@@ -115,11 +132,12 @@ function tiePlaces(keys) {
  * @param {number} options.bars 小節の数（1か2）
  * @param {boolean} options.tie タイを付けるか
  * @param {string} [options.previous] 直前の問題（同じものが続かないようにする）
+ * @param {Boost} [options.boost] 苦手な部品を出やすくする倍率
  * @returns {string} cards.js と同じ書き方の文字列
  */
-export function generateCard({ level, bars, tie, previous }) {
+export function generateCard({ level, bars, tie, previous, boost }) {
   while (true) {
-    const barKeys = Array.from({ length: bars }, () => makeBar(level));
+    const barKeys = Array.from({ length: bars }, () => makeBar(level, boost));
     const flat = barKeys.flat();
     /** @type {string[]} 部品の名前（タイを付けるものには後で "~" を足す） */
     const tokens = [...flat];
@@ -141,4 +159,124 @@ export function generateCard({ level, bars, tie, previous }) {
     const text = barKeys.map((keys) => tokens.slice(used, (used += keys.length)).join(" ")).join(" | ");
     if (text !== previous) return text;
   }
+}
+
+// ── ここから聴き当て ──
+
+/**
+ * 叩く位置の並びを文字列にする関数（同じなら、手拍子では同じに聞こえる）
+ * @param {string} text cards.js と同じ書き方の文字列
+ */
+function soundOf(text) {
+  return buildFromUnits(METERS["4/4"], toUnits(text))
+    .notes.filter((n) => !n.rest && !n.tiedFromPrev)
+    .map((n) => n.gstart)
+    .join(",");
+}
+
+/**
+ * 1〜2拍だけ違うリズムを1つ作る関数（作れなければ null）
+ * @param {string} answer 正解
+ * @param {number} level レベル（0から）
+ * @returns {string | null}
+ */
+function changeOne(answer, level) {
+  const bars = answer.split(" | ").map((bar) => bar.split(" "));
+  const tokens = bars[Math.floor(Math.random() * bars.length)];
+
+  // 入れ替えられる場所（部品の区切りにそろった、1拍か2拍ぶん）を集める
+  /** @type {{ index: number, count: number, beat: number, length: number }[]} */
+  const spans = [];
+  let beat = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    let length = 0;
+    for (let j = i; j < tokens.length; j++) {
+      length += beatsOf(/** @type {Key} */ (tokens[j].replace("~", "")));
+      if (length > 2) break;
+      spans.push({ index: i, count: j - i + 1, beat, length });
+    }
+    beat += beatsOf(/** @type {Key} */ (tokens[i].replace("~", "")));
+  }
+  if (spans.length === 0) return null;
+  const span = spans[Math.floor(Math.random() * spans.length)];
+
+  // 同じ長さになるように、部品を並べ直す
+  const usable = NEW_UNITS.slice(0, level + 1).flat();
+  /** @type {string[]} */
+  const fill = [];
+  let at = span.beat;
+  const end = span.beat + span.length;
+  while (at < end) {
+    const key = pick(usable.filter((k) => fits(k, at) && at + beatsOf(k) <= end));
+    fill.push(key);
+    at += beatsOf(key);
+  }
+  // タイは同じ場所に残す
+  if (tokens[span.index + span.count - 1].endsWith("~")) fill[fill.length - 1] += "~";
+  tokens.splice(span.index, span.count, ...fill);
+
+  // 休符が多すぎるものは使わない
+  const tooManyRests = bars.some((bar) => restTicks(bar.map((t) => /** @type {Key} */ (t.replace("~", "")))) > MAX_REST);
+  return tooManyRests ? null : bars.map((bar) => bar.join(" ")).join(" | ");
+}
+
+/**
+ * 聴き当ての問題（正解と、選択肢3つ）を作る関数
+ * @param {Parameters<typeof generateCard>[0]} options
+ * @returns {{ answer: string, choices: string[] }}
+ */
+export function generateQuiz(options) {
+  while (true) {
+    const answer = generateCard(options);
+    const choices = [answer];
+    const sounds = [soundOf(answer)];
+
+    for (let i = 0; i < 200 && choices.length < 3; i++) {
+      const other = changeOne(answer, options.level);
+      if (!other) continue;
+      // タイありのときは、選択肢にもタイが残っているものだけにする
+      if (options.tie && !buildFromUnits(METERS["4/4"], toUnits(other)).notes.some((n) => n.tiedFromPrev)) continue;
+      const sound = soundOf(other);
+      if (sounds.includes(sound)) continue;
+      choices.push(other);
+      sounds.push(sound);
+    }
+    // 3つそろわなければ、正解から作り直す
+    if (choices.length < 3) continue;
+
+    // 正解の位置を混ぜる
+    for (let i = choices.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [choices[i], choices[j]] = [choices[j], choices[i]];
+    }
+    return { answer, choices };
+  }
+}
+
+/**
+ * 正解の中で、別の選択肢と違っている部品の名前を調べる関数（苦手の記録用）
+ * @param {string} answer 正解
+ * @param {string} other 別の選択肢
+ * @returns {string[]}
+ */
+export function differentUnits(answer, other) {
+  /**
+   * 部品を「小節・拍・名前」の文字列にする
+   * @param {string} text
+   */
+  const list = (text) =>
+    text.split(" | ").flatMap((bar, b) => {
+      let beat = 0;
+      return bar.split(" ").map((token) => {
+        const key = /** @type {Key} */ (token.replace("~", ""));
+        const item = { id: `${b}:${beat}:${key}`, key };
+        beat += beatsOf(key);
+        return item;
+      });
+    });
+
+  const others = new Set(list(other).map((item) => item.id));
+  return list(answer)
+    .filter((item) => !others.has(item.id))
+    .map((item) => item.key);
 }

@@ -1,5 +1,5 @@
 <!--
-	練習の部品：カードの表示、聴く、叩く（判定）、テンポや音の設定をまとめて受け持つ。
+	練習の部品：カードの表示、聴く、叩く（判定）、まねっこをまとめて受け持つ。
 	出題の画面と「自分で作る」画面の両方で使う。
 	card が変わったら、再生を止めて前回の結果を消す。
 -->
@@ -7,6 +7,8 @@
   import { onDestroy, untrack } from "svelte";
   import RhythmCard from "#lib/RhythmCard.svelte";
   import TapPad from "#lib/TapPad.svelte";
+  import SoundSettings from "#lib/SoundSettings.svelte";
+  import { recordWeak } from "#lib/weak.js";
   import { startPlayer } from "#lib/player.js";
   import { createJudge } from "#lib/judge.js";
   import { settings } from "#lib/settings.svelte.js";
@@ -20,15 +22,18 @@
    *   onprev?: () => void,
    *   onnext?: () => void,
    *   canprev?: boolean,
-   *   middle?: import("svelte").Snippet
+   *   middle?: import("svelte").Snippet,
+   *   mane?: boolean
    * }}
    */
-  let { card, onprev, onnext, canprev = false, middle } = $props();
+  let { card, onprev, onnext, canprev = false, middle, mane = false } = $props();
 
   // 再生の状態
   let playing = $state(false);
   let activeBeat = $state(-1);
   let countNumber = $state(0);
+  /** まねっこのお手本が鳴っている間は true */
+  let demo = $state(false);
   /** @type {ReturnType<typeof startPlayer> | null} 再生の操作（止まっているときは null） */
   let player = null;
 
@@ -39,6 +44,21 @@
   let result = $state(/** @type {Summary | null} */ (null));
   /** @type {ReturnType<typeof createJudge> | null} */
   let judge = null;
+
+  /** 画面の拍の目印。メトロノーム「なし」で叩くときは、目印も出さない */
+  const highlight = $derived(tapping && settings.metronome === "off" ? -1 : activeBeat);
+
+  /** 先読みで消す拍の範囲 */
+  const erase = $derived.by(() => {
+    if (!tapping || !settings.readAhead || demo || activeBeat < 0) return null;
+    const beats = card.total / card.meter.beatTicks;
+    // 最後の拍では、そこだけを消して、次の周の頭が見えるようにする
+    if (activeBeat === beats - 1) return { from: activeBeat, to: beats };
+    return { from: 0, to: activeBeat + 1 };
+  });
+
+  /** まねっこで「楽譜を隠す」とき。止めて結果が出たあとは、答え合わせのために見せる */
+  const hidden = $derived(mane && !settings.maneShow && (tapping || !result));
 
   // カードが変わったら、再生を止めて結果を消す
   $effect(() => {
@@ -69,15 +89,22 @@
       getTempo: () => settings.tempo,
       getSound: () => settings.sound,
       getMetronome: () => settings.metronome,
-      onBeat: (beat, countIn) => {
+      mane: practice && mane,
+      onBeat: (beat, countIn, isDemo) => {
+        demo = isDemo;
         countNumber = countIn ? beat + 1 : 0;
         activeBeat = countIn ? -1 : beat;
       },
       tap: current
         ? {
             onBar: current.addBar,
-            onOnset: (bar, time, duration) => current.addOnset(bar, time, settings.judgeLength ? duration : 0),
-            onBarEnd: (bar) => (result = current.summary(bar)),
+            onOnset: (bar, time, duration, unit) => current.addOnset(bar, time, settings.judgeLength ? duration : 0, unit),
+            onBarEnd: (bar) => {
+              const summary = current.summary(bar);
+              result = summary;
+              // 苦手の記録（叩いた周だけ）
+              if (summary.played) recordWeak(summary.units);
+            },
           }
         : undefined,
     });
@@ -92,14 +119,7 @@
     tapping = false;
     activeBeat = -1;
     countNumber = 0;
-  }
-
-  /**
-   * テンポを変える関数（40〜160の範囲に収める）
-   * @param {number} amount 増やす量（マイナスなら減らす）
-   */
-  function changeTempo(amount) {
-    settings.tempo = Math.min(160, Math.max(40, settings.tempo + amount));
+    demo = false;
   }
 
   /**
@@ -156,9 +176,10 @@
 
 <svelte:window onkeydown={handleKey} onkeyup={handleKeyUp} />
 
-<RhythmCard {card} showMarks={settings.showMarks} showReading={settings.showReading} {activeBeat} />
+<RhythmCard {card} showMarks={settings.showMarks} showReading={settings.showReading} activeBeat={highlight} {erase} {hidden} />
 
-<p class="count">{countNumber || ""}</p>
+<!-- カウントインの数字。まねっこでは、どちらの番かも出す -->
+<p class="count">{countNumber || (tapping && mane && activeBeat >= 0 ? (demo ? "🎵 お手本" : "👏 あなたの番") : "")}</p>
 
 {#if tapping}
   <!-- タップ練習中：叩くことに集中できるように、ほかの操作は隠す -->
@@ -182,9 +203,17 @@
     {/if}
   </div>
   <div class="row">
-    <button class="main tap" onclick={() => play(true)}>👏 叩く</button>
+    <button class="main tap" onclick={() => play(true)}>{mane ? "👏 まねっこ" : "👏 叩く"}</button>
     <button class={{ selected: settings.judgeLength }} onclick={() => (settings.judgeLength = !settings.judgeLength)}> 長さも判定 </button>
+    <button class={{ selected: settings.readAhead }} onclick={() => (settings.readAhead = !settings.readAhead)}> 先読み </button>
   </div>
+  {#if mane}
+    <div class="row">
+      <span>楽譜</span>
+      <button class={{ selected: settings.maneShow }} onclick={() => (settings.maneShow = true)}>見る</button>
+      <button class={{ selected: !settings.maneShow }} onclick={() => (settings.maneShow = false)}>隠す</button>
+    </div>
+  {/if}
 
   {#if result}
     <!-- 止めたあとに、最後の1周の結果を出す -->
@@ -198,25 +227,8 @@
     </div>
   {/if}
 
-  <div class="row tempo">
-    <span>テンポ</span>
-    <button onclick={() => changeTempo(-4)}>−</button>
-    <input type="range" min="40" max="160" bind:value={settings.tempo} />
-    <button onclick={() => changeTempo(4)}>＋</button>
-    <strong>{settings.tempo}</strong>
-  </div>
+  <SoundSettings />
 
-  <div class="row">
-    <button class={{ selected: settings.sound === "clap" }} onclick={() => (settings.sound = "clap")}> 手拍子 </button>
-    <button class={{ selected: settings.sound === "long" }} onclick={() => (settings.sound = "long")}> 伸ばす音 </button>
-  </div>
-  <!-- メトロノーム：なし／拍／2倍（「叩く」のときは「なし」でも拍が鳴る） -->
-  <div class="row">
-    <span>メトロノーム</span>
-    <button class={{ selected: settings.metronome === "off" }} onclick={() => (settings.metronome = "off")}> なし </button>
-    <button class={{ selected: settings.metronome === "beat" }} onclick={() => (settings.metronome = "beat")}> 拍 </button>
-    <button class={{ selected: settings.metronome === "double" }} onclick={() => (settings.metronome = "double")}> 2倍 </button>
-  </div>
   <div class="row">
     <button class={{ selected: settings.showMarks }} onclick={() => (settings.showMarks = !settings.showMarks)}> ×とマス目 </button>
     <button class={{ selected: settings.showReading }} onclick={() => (settings.showReading = !settings.showReading)}> 読み方 </button>

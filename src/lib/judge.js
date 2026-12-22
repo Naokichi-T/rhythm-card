@@ -21,10 +21,10 @@ export function createJudge() {
   /**
    * 叩くはずの音
    * duration が 0 の音は、長さを判定しない
-   * @type {{ bar: number, time: number, duration: number, hit: boolean, length: "ok" | "short" | "long" | null }[]}
+   * @type {{ bar: number, time: number, duration: number, unit?: string, diff: number, hit: boolean, length: "ok" | "short" | "long" | null }[]}
    */
   let onsets = [];
-  /** @type {{ bar: number, start: number }[]} 小節の始まりの時刻 */
+  /** @type {{ bar: number, start: number, length: number }[]} 叩く番の始まりの時刻と長さ */
   let bars = [];
   /** @type {{ bar: number, diff: number | null }[]} タップの記録（diff が null は余分） */
   let taps = [];
@@ -33,12 +33,13 @@ export function createJudge() {
 
   return {
     /**
-     * 小節の始まりを覚える関数
-     * @param {number} bar 何小節目か（0から）
+     * 叩く番の始まりを覚える関数
+     * @param {number} bar 何周目か（0から）
      * @param {number} start 始まりの時刻
+     * @param {number} [length] 長さ（秒）。これより後のタップは数えない（まねっこのお手本中など）
      */
-    addBar(bar, start) {
-      bars.push({ bar, start });
+    addBar(bar, start, length = Infinity) {
+      bars.push({ bar, start, length });
     },
 
     /**
@@ -46,16 +47,17 @@ export function createJudge() {
      * @param {number} bar 何小節目か
      * @param {number} time 鳴る時刻
      * @param {number} duration 長さを判定する音は長さ（秒）、しない音は0
+     * @param {string} [unit] その音がある部品の名前（苦手の記録に使う）
      */
-    addOnset(bar, time, duration) {
-      onsets.push({ bar, time, duration, hit: false, length: null });
+    addOnset(bar, time, duration, unit) {
+      onsets.push({ bar, time, duration, unit, diff: 0, hit: false, length: null });
     },
 
     /**
      * 押したときの判定をする関数
      * @param {number} time 押した時刻
      * @param {number | string} id どの指（キー）で押したか
-     * @returns {"good" | "early" | "late" | "extra" | null} null はカウントイン中
+     * @returns {"good" | "early" | "late" | "extra" | null} null はカウントイン中やお手本中
      */
     press(time, id) {
       // まだ叩かれていない音の中で、いちばん近いものを探す
@@ -69,6 +71,7 @@ export function createJudge() {
         best.hit = true;
         if (best.duration) holding.set(id, { onset: best, pressed: time });
         const diff = time - best.time;
+        best.diff = diff;
         taps.push({ bar: best.bar, diff });
         if (Math.abs(diff) <= GOOD) return "good";
         return diff < 0 ? "early" : "late";
@@ -76,7 +79,7 @@ export function createJudge() {
 
       // どの小節の余分なタップかを調べる
       const current = bars.filter((b) => b.start <= time + MATCH).at(-1);
-      if (!current) return null;
+      if (!current || time > current.start + current.length + MATCH) return null;
       taps.push({ bar: current.bar, diff: null });
       return "extra";
     },
@@ -136,7 +139,18 @@ export function createJudge() {
       // ずれの平均（ミリ秒）。プラスは遅め、マイナスは早め
       const average = diffs.length ? Math.round((diffs.reduce((sum, d) => sum + d, 0) / diffs.length) * 1000) : null;
 
+      // 部品ごとの出来（1 = ちょうど、0.5 = 早い・遅い、0 = 抜け。長さを外すと半分）
+      const units = expected.flatMap((o) => {
+        if (!o.unit) return [];
+        let value = !o.hit ? 0 : Math.abs(o.diff) <= GOOD ? 1 : 0.5;
+        if (o.duration && o.length !== "ok") value *= 0.5;
+        return [{ key: o.unit, value }];
+      });
+
       return {
+        // 1回も叩いていない周は、苦手の記録に入れない
+        played: mine.length > 0,
+        units,
         good,
         early,
         late,

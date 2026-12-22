@@ -6,7 +6,7 @@
 /**
  * 型の説明（VSCodeが中身を理解して、間違いを教えてくれるようになる）
  * @typedef {{ ticks: number, duration: string, dots: number, rest: boolean, triplet: boolean, tie: boolean }} Note 音符・休符（tie が true なら次の音符とタイでつながる）
- * @typedef {{ reading: string, notes: Note[] }} Unit リズムの部品
+ * @typedef {{ reading: string, notes: Note[], key?: string }} Unit リズムの部品（key は PATTERNS の名前。苦手の記録に使う）
  * @typedef {Note & {
  *   start: number,
  *   gstart: number,

@@ -62,7 +62,7 @@ export function toUnits(card) {
         const base = PATTERNS[key];
 
         // 部品の音符をコピーして使う（タイの印を付けても元のデータを汚さないため）
-        const unit = { reading: base.reading, notes: base.notes.map((n) => ({ ...n })) };
+        const unit = { key, reading: base.reading, notes: base.notes.map((n) => ({ ...n })) };
         if (tie) unit.notes[unit.notes.length - 1].tie = true;
         return unit;
       }),

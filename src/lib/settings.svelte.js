@@ -6,8 +6,8 @@ export const settings = $state({
   /** お手本の音："clap"（手拍子）か "long"（伸ばす音） */
   sound: "clap",
   /**
-   * メトロノーム："off"（なし）、"beat"（拍）、"double"（2倍）
-   * 「叩く」のときは "off" でも拍を鳴らす
+   * メトロノーム："off"（なし）、"head"（小節の頭だけ）、"24"（2拍目と4拍目）、"beat"（拍）、"double"（2倍）
+   * カウントインは、どれを選んでも鳴る
    */
   metronome: "beat",
   /** ×印とマス目を出すか */
@@ -18,4 +18,8 @@ export const settings = $state({
   judgeLength: true,
   /** タップしたときに音を鳴らすか */
   tapSound: true,
+  /** まねっこのとき、楽譜を見せるか */
+  maneShow: true,
+  /** 先読み：叩いている間、今の拍まで楽譜を消すか */
+  readAhead: false,
 });

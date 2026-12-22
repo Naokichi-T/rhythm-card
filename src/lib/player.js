@@ -22,15 +22,19 @@ const AHEAD_TAP = 0.35;
  * @param {Card} options.card 再生するカード（1小節〜4小節。ぐるぐる繰り返す）
  * @param {() => number} options.getTempo 今のテンポ（1拍あたりの速さ）を返す関数
  * @param {() => string} options.getSound "clap"（手拍子）か "long"（伸ばす音）を返す関数
- * @param {() => string} options.getMetronome メトロノーム："off"（なし）"beat"（拍）"double"（2倍）を返す関数
- * @param {(beat: number, countIn: boolean) => void} options.onBeat 拍が来るたびに呼ぶ関数（beat はカードの頭から数えた拍の番号）
+ * @param {() => string} options.getMetronome メトロノーム："off" "head" "24" "beat" "double" を返す関数
+ * @param {(beat: number, countIn: boolean, demo: boolean) => void} options.onBeat
+ *   拍が来るたびに呼ぶ関数（beat はカードの頭から数えた拍の番号。demo はまねっこのお手本中）
+ * @param {boolean} [options.mane] まねっこ：お手本1回と叩く番1回を交互にくり返す
+ * @param {boolean} [options.once] くり返さずに鳴らして終わる（聴き当て用）
+ * @param {() => void} [options.onEnd] once のとき、鳴り終わったら呼ぶ
  * @param {object} [options.tap] タップ練習のときだけ渡す（お手本は鳴らさない）
- * @param {(bar: number, time: number) => void} options.tap.onBar カードの頭（1周の始まり）が決まったら呼ぶ。bar は何周目か
- * @param {(bar: number, time: number, duration: number) => void} options.tap.onOnset
+ * @param {(bar: number, time: number, seconds: number) => void} options.tap.onBar 叩く番の始まりが決まったら呼ぶ。bar は何周目か、seconds は長さ
+ * @param {(bar: number, time: number, duration: number, unit?: string) => void} options.tap.onOnset
  *   叩く音の時刻が決まったら呼ぶ。duration は4分音符以上なら長さ（秒）、短い音は0
  * @param {(bar: number) => void} options.tap.onBarEnd 1周が終わって判定できるようになったら呼ぶ
  */
-export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, tap }) {
+export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, tap, mane = false, once = false, onEnd }) {
   // iPadなどで音が出なくなるのを防ぐため、再生のたびに音の仕組みを作り直す
   // audioSession は一部のブラウザ（Safari）だけの機能なので、型のチェックを外して使う
   const session = /** @type {any} */ (navigator).audioSession;
@@ -50,19 +54,34 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
   let tick = -meter.barTicks;
   let time = ctx.currentTime + 0.1;
 
+  /** 1周の長さ。まねっこは「お手本＋叩く番」で2倍になる */
+  const cycle = mane ? card.total * 2 : card.total;
+  /** once のとき、最後まで予約し終わったか */
+  let finished = false;
+
   /** 次の0.1秒に入る音を予約する関数 */
   function schedule() {
-    while (time < ctx.currentTime + (tap ? AHEAD_TAP : AHEAD)) {
+    while (!finished && time < ctx.currentTime + (tap ? AHEAD_TAP : AHEAD)) {
       // テンポは「1拍あたりの速さ」。4/4なら4分音符、6/8なら付点4分音符
       const secondsPerTick = 60 / getTempo() / meter.beatTicks;
-      const countIn = tick < 0;
-      const position = countIn ? tick + meter.barTicks : tick % card.total;
-      const round = Math.floor(tick / card.total);
 
-      // タップ練習：1周の始まりを知らせる。前の周は少し待ってから判定する
-      if (tap && !countIn && position === 0) {
-        tap.onBar(round, time);
-        if (round > 0) later(time + 0.3, () => tap.onBarEnd(round - 1));
+      // 1回だけのときは、カードの最後まで来たら終わる
+      if (once && tick >= card.total) {
+        finished = true;
+        later(time, () => onEnd?.());
+        break;
+      }
+
+      const countIn = tick < 0;
+      const phase = countIn ? tick + meter.barTicks : tick % cycle;
+      const demo = mane && !countIn && phase < card.total;
+      const position = countIn ? phase : phase % card.total;
+      const round = Math.floor(tick / cycle);
+
+      // タップ練習：叩く番の始まりを知らせる。前の周は少し待ってから判定する
+      if (tap && !countIn) {
+        if (phase === (mane ? card.total : 0)) tap.onBar(round, time, card.total * secondsPerTick);
+        if (phase === 0 && round > 0) later(time + 0.3, () => tap.onBarEnd(round - 1));
       }
 
       const metronome = getMetronome();
@@ -74,22 +93,24 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
 
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
       if (position % meter.beatTicks === 0) {
-        // タップ練習では、メトロノームを必ず鳴らす。小節の頭は高い音
-        const barStart = position % meter.barTicks === 0;
-        if (countIn || tap || metronome !== "off") click(ctx, time, barStart);
+        /** 小節の中で何拍目か（0から） */
+        const inBar = (position % meter.barTicks) / meter.beatTicks;
+        const audible = countIn || metronome === "beat" || metronome === "double" || (metronome === "head" && inBar === 0) || (metronome === "24" && inBar % 2 === 1);
+        if (audible) click(ctx, time, inBar === 0);
         const beat = position / meter.beatTicks;
-        later(time, () => onBeat(beat, countIn));
+        later(time, () => onBeat(beat, countIn, demo));
       }
 
-      // お手本の音（休符と、タイでつながった続きの音は鳴らさない）
+      // カードの音（休符と、タイでつながった続きの音は鳴らさない）
       if (!countIn) {
         for (const n of card.notes) {
           if (n.gstart !== position || n.rest || n.tiedFromPrev) continue;
           // タイでつながった全体の長さ
           const seconds = n.chainTicks * secondsPerTick;
-          if (tap) {
-            // 長さを判定するのは4分音符以上だけ
-            tap.onOnset(round, time, n.chainTicks >= BEAT ? seconds : 0);
+          if (tap && !demo) {
+            // 自分の番は鳴らさずに、判定の係に知らせる。長さを判定するのは4分音符以上だけ
+            const unit = card.bars[n.bar].keys?.[n.unitIndex];
+            tap.onOnset(round, time, n.chainTicks >= BEAT ? seconds : 0, unit);
           } else if (getSound() === "long") tone(ctx, time, seconds);
           else clap(ctx, time, noise);
         }

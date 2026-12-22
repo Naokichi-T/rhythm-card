@@ -7,7 +7,7 @@ import { BEAT } from "#lib/patterns.js";
 
 /**
  * @typedef {{ text: string, start: number, ticks: number }} Reading 読み方（start = 小節の頭から）
- * @typedef {{ notes: PlacedNote[], readings: Reading[] }} Bar 1小節ぶん
+ * @typedef {{ notes: PlacedNote[], readings: Reading[], keys?: (string | undefined)[] }} Bar 1小節ぶん（keys は部品の名前。自分で作ったリズムにはない）
  * @typedef {{ meter: Meter, bars: Bar[], total: number, notes: PlacedNote[] }} Card
  *   カード1枚（total = 全体の長さ。notes は全小節の音符を並べたもの）
  */
@@ -142,6 +142,7 @@ export function buildFromUnits(meter, unitBars) {
 
   const bars = placed.map((notes, b) => ({
     notes,
+    keys: unitBars[b].map((unit) => unit.key),
     // 部品ごとに、読み方と位置を作る（タイの続きは「ー」から始まる読み方にする）
     readings: unitBars[b].map((unit, u) => {
       const mine = notes.filter((n) => n.unitIndex === u);

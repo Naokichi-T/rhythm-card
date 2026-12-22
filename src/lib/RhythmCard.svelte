@@ -11,8 +11,12 @@
   /** @import { Card, Bar } from "#lib/rhythm.js" */
   /** @import { PlacedNote } from "#lib/patterns.js" */
 
-  /** @type {{ card: Card, showMarks?: boolean, showReading?: boolean, activeBeat?: number }} */
-  let { card, showMarks = true, showReading = true, activeBeat = -1 } = $props();
+  /**
+   * erase：消す拍の範囲（from 以上 to 未満。カードの頭から数える）
+   * hidden：楽譜を全部隠す（まねっこ用）
+   * @type {{ card: Card, showMarks?: boolean, showReading?: boolean, activeBeat?: number, erase?: { from: number, to: number } | null, hidden?: boolean }}
+   */
+  let { card, showMarks = true, showReading = true, activeBeat = -1, erase = null, hidden = false } = $props();
 
   /** 1段の横幅 */
   const WIDTH = 672;
@@ -30,6 +34,25 @@
   const tickWidth = $derived((WIDTH - PAD * 2) / meter.barTicks);
   /** 1段の高さ */
   const height = $derived(SCORE_HEIGHT + (showMarks ? 70 : 0) + (showReading ? 40 : 0));
+
+  /**
+   * 先読みで、ある段にかぶせる「ふた」の一覧を作る関数（左の位置と幅は％）
+   * @param {number} row 何段目か（0から）
+   */
+  function coversOf(row) {
+    if (!erase) return [];
+    const covers = [];
+    for (let k = 0; k < meter.beats; k++) {
+      const beat = row * meter.beats + k;
+      if (beat < erase.from || beat >= erase.to) continue;
+      // 端の拍は、余白まで隠す
+      const left = k === 0 ? 0 : xOf(k * meter.beatTicks);
+      const right = k === meter.beats - 1 ? WIDTH : xOf((k + 1) * meter.beatTicks);
+      // 幅を少し足して、となりのふたとの間にすき間が出ないようにする
+      covers.push({ beat, left: (left / WIDTH) * 100, width: ((right - left) / WIDTH) * 100 + 0.1 });
+    }
+    return covers;
+  }
 
   /**
    * ティックの位置を横の座標に直す関数
@@ -194,7 +217,7 @@
   }
 </script>
 
-<div class="card">
+<div class={["card", { hidden }]}>
   {#each card.bars as bar, b (b)}
     <div class="bar" style:aspect-ratio="{WIDTH} / {height}">
       <!-- 再生中の拍の目印 -->
@@ -227,6 +250,11 @@
           {/each}
         {/if}
       </svg>
+
+      <!-- 先読み：消す拍の上に、ふたをかぶせる（端の拍は余白まで隠す） -->
+      {#each coversOf(b) as cover (cover.beat)}
+        <div class={["cover", { now: cover.beat === activeBeat }]} style:left="{cover.left}%" style:width="{cover.width}%"></div>
+      {/each}
     </div>
   {/each}
 </div>
@@ -251,6 +279,20 @@
     position: absolute;
     top: 0;
     bottom: 0;
+    background: #fff1b8;
+  }
+  /* まねっこで楽譜を隠すとき（場所は空けたままにする） */
+  .hidden .bar {
+    visibility: hidden;
+  }
+  /* 先読みのふた。今の拍は、目印と同じ色にする */
+  .cover {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: #fff;
+  }
+  .cover.now {
     background: #fff1b8;
   }
   .divider {
