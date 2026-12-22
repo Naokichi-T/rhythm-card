@@ -1,3 +1,5 @@
-# allow crawling everything by default
+# すべての検索ロボットに、全部のページを読んでもらう
 User-agent: *
-Disallow:
+Allow: /
+
+Sitemap: https://rhythm-card.vercel.app/sitemap.xml

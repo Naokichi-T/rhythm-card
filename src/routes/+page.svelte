@@ -111,7 +111,7 @@
 </script>
 
 <svelte:head>
-  <title>リズムカード</title>
+  <title>リズムカード｜聴いて叩くリズム練習</title>
 </svelte:head>
 
 <main>
