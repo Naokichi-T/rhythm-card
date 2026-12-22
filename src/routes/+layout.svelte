@@ -13,6 +13,9 @@
 </script>
 
 <svelte:head>
+  <!-- Google Search Console の所有者確認（消すと確認が外れる） -->
+  <meta name="google-site-verification" content="QvJLZFa2vKxdL1xZaXeegqlpfeifot30Qql3zlCayJc" />
+
   <!-- アイコン（タブ用と、ホーム画面に追加したとき用） -->
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
