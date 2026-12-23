@@ -47,9 +47,6 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
 
   const meter = card.meter;
 
-  // 「2倍」のときの間のクリックの間隔。ふつうは1拍の半分、6/8は8分音符（1拍に3回）
-  const subTicks = meter.name === "6/8" ? 6 : meter.beatTicks / 2;
-
   // マイナスの位置はカウントイン（1小節ぶん）
   let tick = -meter.barTicks;
   let time = ctx.currentTime + 0.1;
@@ -62,8 +59,8 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
   /** 次の0.1秒に入る音を予約する関数 */
   function schedule() {
     while (!finished && time < ctx.currentTime + (tap ? AHEAD_TAP : AHEAD)) {
-      // テンポは「1拍あたりの速さ」。4/4なら4分音符、6/8なら付点4分音符
-      const secondsPerTick = 60 / getTempo() / meter.beatTicks;
+      // テンポは「1拍あたりの速さ」。4/4なら4分音符、6/8（2拍で数える）なら付点4分音符
+      const secondsPerTick = 60 / getTempo() / meter.tempoTicks;
 
       // 1回だけのときは、カードの最後まで来たら終わる
       if (once && tick >= card.total) {
@@ -86,18 +83,20 @@ export function startPlayer({ card, getTempo, getSound, getMetronome, onBeat, ta
 
       const metronome = getMetronome();
 
+      /** 小節の頭からの位置と、何小節目か */
+      const inTicks = position % meter.barTicks;
+      const barIndex = Math.floor(position / meter.barTicks);
+      /** 小節の中で何拍目か（0から。拍の頭でなければ -1） */
+      const inBar = meter.beatStarts.indexOf(inTicks);
+
       // 「2倍」のときは、拍と拍の間にも低くて小さい音を鳴らす（カウントインも同じ）
-      if (metronome === "double" && position % subTicks === 0 && position % meter.beatTicks !== 0) {
-        subClick(ctx, time);
-      }
+      if (metronome === "double" && meter.subStarts.includes(inTicks)) subClick(ctx, time);
 
       // 拍の頭：カウントインとメトロノームのクリック、画面の目印
-      if (position % meter.beatTicks === 0) {
-        /** 小節の中で何拍目か（0から） */
-        const inBar = (position % meter.barTicks) / meter.beatTicks;
+      if (inBar >= 0) {
         const audible = countIn || metronome === "beat" || metronome === "double" || (metronome === "head" && inBar === 0) || (metronome === "24" && inBar % 2 === 1);
         if (audible) click(ctx, time, inBar === 0);
-        const beat = position / meter.beatTicks;
+        const beat = barIndex * meter.beats.length + inBar;
         later(time, () => onBeat(beat, countIn, demo));
       }
 

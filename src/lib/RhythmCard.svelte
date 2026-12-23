@@ -1,14 +1,14 @@
 <!--
 	リズムカードを描く部品（1〜4小節）
-	1小節ごとに1段で、上から順に積み重ねる。五線は描かず、音符だけを表示する。
+	1小節ごとに1段（長い小節は2段以上）で、上から順に積み重ねる。五線は描かず、音符だけを表示する。
 	下に×印・マス目・読み方を並べる。タイも描く。
 	横の位置はすべて「ティック」から計算するので、音符と×印の位置がそろう。
 -->
 <script>
   import { Beam, Dot, Formatter, Renderer, Stave, StaveNote, StaveTie, Tuplet, Voice } from "vexflow";
-  import { BEAT } from "#lib/patterns.js";
+  import { NORMAL_COUNT, splitRows } from "#lib/rhythm.js";
 
-  /** @import { Card, Bar } from "#lib/rhythm.js" */
+  /** @import { Card, Reading } from "#lib/rhythm.js" */
   /** @import { PlacedNote } from "#lib/patterns.js" */
 
   /**
@@ -26,28 +26,87 @@
   /** 音符を拡大する倍率 */
   const SCALE = 1.6;
 
+  /** マス目1つの長さ（16分音符） */
+  const CELL = 15;
+
+  /**
+   * @typedef {{ b: number, from: number, to: number, notes: PlacedNote[], readings: Reading[], previous: PlacedNote | undefined }} Row
+   *   楽譜の1段（b = 何小節目か、from〜to = 小節の中の範囲、previous = 1つ前の音符）
+   */
+
   const meter = $derived(card.meter);
-  /** 再生中の拍がある段（0から）と、その段の中で何拍目か */
-  const activeRow = $derived(Math.floor(activeBeat / meter.beats));
-  const activeBeatInBar = $derived(activeBeat % meter.beats);
-  /** 1ティックの横幅 */
-  const tickWidth = $derived((WIDTH - PAD * 2) / meter.barTicks);
+  /** 全部の段の一覧 */
+  const rows = $derived(
+    card.bars.flatMap((bar, b) =>
+      splitRows(card.meter, bar.notes).map(({ from, to }) => {
+        /** @param {{ start: number }} item この段に入るか */
+        const inside = (item) => item.start >= from && item.start < to;
+        const notes = bar.notes.filter(inside);
+        const first = card.notes.findIndex((n) => n.bar === b && n.start === notes[0]?.start);
+        return /** @type {Row} */ ({ b, from, to, notes, readings: bar.readings.filter(inside), previous: card.notes[first - 1] });
+      }),
+    ),
+  );
+  /** 再生中の拍がある小節（0から）と、その小節の中で何拍目か */
+  const activeBar = $derived(Math.floor(activeBeat / meter.beats.length));
+  const activeBeatInBar = $derived(activeBeat % meter.beats.length);
+  /** 1ティックの横幅（いちばん長い段に合わせる） */
+  const tickWidth = $derived((WIDTH - PAD * 2) / Math.max(...rows.map((row) => row.to - row.from)));
   /** 1段の高さ */
   const height = $derived(SCORE_HEIGHT + (showMarks ? 70 : 0) + (showReading ? 40 : 0));
 
   /**
+   * ティックの位置を横の座標に直す関数
+   * @param {Row} row 何段目の中の話か
+   * @param {number} tick 小節の頭からのティック
+   */
+  function xOf(row, tick) {
+    return PAD + (tick - row.from) * tickWidth;
+  }
+
+  /**
+   * ある拍が、この段のどこにあるかを調べる関数（この段になければ null）
+   * @param {Row} row
+   * @param {number} k 小節の中で何拍目か（0から）
+   */
+  function beatRange(row, k) {
+    const from = Math.max(row.from, meter.beatStarts[k]);
+    const to = Math.min(row.to, meter.beatStarts[k] + meter.beats[k]);
+    return to > from ? { from, to } : null;
+  }
+
+  /**
+   * 再生中の拍のうち、この段にある部分を調べる関数（なければ空の一覧）
+   * @param {Row} row
+   */
+  function activeRanges(row) {
+    if (activeBeat < 0 || activeBar !== row.b) return [];
+    const range = beatRange(row, activeBeatInBar);
+    return range ? [range] : [];
+  }
+
+  /**
+   * 読み方の文字の大きさを決める関数（せまい所では、となりと重ならないように小さくする）
+   * @param {Reading} r
+   */
+  function fontSizeOf(r) {
+    return Math.min(24, (r.ticks * tickWidth * 0.95) / r.text.length);
+  }
+
+  /**
    * 先読みで、ある段にかぶせる「ふた」の一覧を作る関数（左の位置と幅は％）
-   * @param {number} row 何段目か（0から）
+   * @param {Row} row
    */
   function coversOf(row) {
     if (!erase) return [];
     const covers = [];
-    for (let k = 0; k < meter.beats; k++) {
-      const beat = row * meter.beats + k;
-      if (beat < erase.from || beat >= erase.to) continue;
+    for (let k = 0; k < meter.beats.length; k++) {
+      const beat = row.b * meter.beats.length + k;
+      const range = beatRange(row, k);
+      if (!range || beat < erase.from || beat >= erase.to) continue;
       // 端の拍は、余白まで隠す
-      const left = k === 0 ? 0 : xOf(k * meter.beatTicks);
-      const right = k === meter.beats - 1 ? WIDTH : xOf((k + 1) * meter.beatTicks);
+      const left = range.from === row.from ? 0 : xOf(row, range.from);
+      const right = range.to === row.to ? WIDTH : xOf(row, range.to);
       // 幅を少し足して、となりのふたとの間にすき間が出ないようにする
       covers.push({ beat, left: (left / WIDTH) * 100, width: ((right - left) / WIDTH) * 100 + 0.1 });
     }
@@ -55,61 +114,58 @@
   }
 
   /**
-   * ティックの位置を横の座標に直す関数
-   * @param {number} tick 小節の頭からのティック
-   */
-  function xOf(tick) {
-    return PAD + tick * tickWidth;
-  }
-
-  /**
    * 音符を置く中心の座標（マス目の中心に合わせる）
-   * @param {{ start: number, triplet: boolean }} n
+   * @param {Row} row
+   * @param {PlacedNote} n
    */
-  function centerOf(n) {
-    return xOf(n.start) + (n.triplet ? 2 : 1.5) * tickWidth;
+  function centerOf(row, n) {
+    const cell = n.tuplet ? n.span / n.tuplet : CELL;
+    return xOf(row, n.start) + (cell / 2) * tickWidth;
   }
 
   /**
-   * 12ティック（4分音符ぶん）ごとのマス目を作る関数（3連符があれば3マス、なければ4マス）
-   * @param {PlacedNote[]} notes その小節の音符
+   * マス目を作る関数（ふつうは16分音符ずつ。連符のところは、連符の数だけに分ける）
+   * @param {Row} row
    * @returns {{ x: number, width: number, mark: string, filled: boolean }[]}
    */
-  function cellsOf(notes) {
+  function cellsOf(row) {
     const result = [];
-    for (let slot = 0; slot < meter.barTicks / BEAT; slot++) {
-      const start = slot * BEAT;
-      const inSlot = notes.filter((n) => n.start >= start && n.start < start + BEAT);
-      const count = inSlot.some((n) => n.triplet) ? 3 : 4;
+    let start = row.from;
+
+    while (start < row.to) {
+      const head = row.notes.find((n) => n.start === start);
+      const tuplet = head?.tuplet ? head : null;
+      const length = tuplet ? tuplet.span : CELL;
+      const count = tuplet ? tuplet.tuplet : 1;
 
       for (let i = 0; i < count; i++) {
-        const tick = start + (i * BEAT) / count;
-        const found = inSlot.find((n) => n.start === tick);
+        const tick = start + (i * length) / count;
+        const found = row.notes.find((n) => n.start === tick);
         result.push({
-          x: xOf(start) + ((i * BEAT) / count) * tickWidth,
-          width: (BEAT / count) * tickWidth,
+          x: xOf(row, tick),
+          width: (length / count) * tickWidth,
           // 休符は「0」、タイの続きは「ー」、音符は「×」
           mark: found ? (found.rest ? "0" : found.tiedFromPrev ? "ー" : "×") : "",
           filled: found !== undefined && !found.rest && !found.tiedFromPrev,
         });
       }
+      start += length;
     }
     return result;
   }
 
   /**
    * 音符を描く処理を作る関数（Svelteのアタッチメント。内容が変わると描き直される）
-   * @param {Bar} bar 描く小節
-   * @param {Bar | undefined} previous 1つ前の小節（小節をまたぐタイの受け手）
+   * @param {Row} row 描く段
    */
-  function drawScore(bar, previous) {
+  function drawScore(row) {
     /**
      * @param {HTMLDivElement} element
      */
     return (element) => {
-      const list = bar.notes;
-      const barTicks = meter.barTicks;
-      const groupTicks = meter.groupTicks;
+      const list = row.notes;
+      const beamStarts = meter.beamStarts;
+      const width = tickWidth;
       let cancelled = false;
 
       // 音符のフォントの読み込みを待ってから描く
@@ -140,51 +196,61 @@
           return staveNote;
         });
 
-        // 連桁：同じグループ（beatTicks ごと）の中で、休符で途切れずに続く8分・16分音符をつなぐ
+        // 連桁：同じ区切りの中（連符は同じ連符の中）で、休符で途切れずに続く8分・16分音符をつなぐ
         /** @type {Beam[]} */
         const beams = [];
         /** @type {StaveNote[]} */
         let run = [];
-        let runGroup = -1;
+        /** @type {number | string} */
+        let runKey = "";
         const flush = () => {
           if (run.length > 1) beams.push(new Beam(run));
           run = [];
         };
         list.forEach((n, i) => {
-          const group = Math.floor(n.start / groupTicks);
+          const key = n.tuplet ? `t${n.group}` : beamStarts.findLastIndex((s) => s <= n.start);
           const beamable = !n.rest && ["8", "16"].includes(n.duration);
-          if (!beamable || group !== runGroup) flush();
+          if (!beamable || key !== runKey) flush();
           if (beamable) {
             run.push(staveNotes[i]);
-            runGroup = group;
+            runKey = key;
           }
         });
         flush();
 
-        // 3連符：12ティックの中に3連符の音があれば、その3つをまとめる
+        // 連符：同じ目印の音をまとめて、数字とかぎ線を付ける
         /** @type {Tuplet[]} */
         const tuplets = [];
-        for (let slot = 0; slot < barTicks / BEAT; slot++) {
-          const idx = list.map((n, i) => i).filter((i) => list[i].triplet && Math.floor(list[i].start / BEAT) === slot);
-          if (idx.length > 0) tuplets.push(new Tuplet(idx.map((i) => staveNotes[i])));
+        const groups = new Set(list.filter((n) => n.tuplet).map((n) => n.group));
+        for (const group of groups) {
+          const idx = list.flatMap((n, i) => (n.group === group ? [i] : []));
+          const count = list[idx[0]].tuplet;
+          tuplets.push(
+            new Tuplet(
+              idx.map((i) => staveNotes[i]),
+              { numNotes: count, notesOccupied: NORMAL_COUNT[count], ratioed: false },
+            ),
+          );
         }
 
-        const voice = new Voice({ numBeats: barTicks / BEAT, beatValue: 4 }).setMode(Voice.Mode.SOFT);
+        // 段の長さを「16分音符いくつぶん」で伝える
+        const voice = new Voice({ numBeats: (row.to - row.from) / CELL, beatValue: 16 }).setMode(Voice.Mode.SOFT);
         voice.addTickables(staveNotes);
-        new Formatter().joinVoices([voice]).format([voice], (WIDTH - PAD * 2) / SCALE);
+        const longest = (WIDTH - PAD * 2) / width;
+        new Formatter().joinVoices([voice]).format([voice], ((row.to - row.from) / longest) * ((WIDTH - PAD * 2) / SCALE));
 
         // 自動で決まった横の位置を、ティックから計算した位置へずらす
         staveNotes.forEach((staveNote, i) => {
           const tickContext = staveNote.getTickContext();
           const now = (staveNote.getNoteHeadBeginX() + staveNote.getNoteHeadEndX()) / 2;
-          tickContext.setX(tickContext.getX() + centerOf(list[i]) / SCALE - now);
+          tickContext.setX(tickContext.getX() + centerOf(row, list[i]) / SCALE - now);
         });
 
         voice.draw(context, stave);
         beams.forEach((beam) => beam.setContext(context).draw());
         tuplets.forEach((tuplet) => tuplet.setContext(context).draw());
 
-        // タイ：同じ小節の中は2つの音符を結ぶ。小節の最後の音から次の小節へは「途中まで」の線を描く
+        // タイ：同じ段の中は2つの音符を結ぶ。段の最後の音から次の段へは「途中まで」の線を描く
         list.forEach((n, i) => {
           if (!n.tie) return;
           const nextInBar = staveNotes[i + 1];
@@ -197,8 +263,8 @@
             .setContext(context)
             .draw();
         });
-        // 前の小節から続いているタイ：この小節の頭の音に、途中からの線を描く
-        if (previous?.notes.at(-1)?.tie && list[0]?.tiedFromPrev) {
+        // 前の段から続いているタイ：この段の頭の音に、途中からの線を描く
+        if (row.previous?.tie && list[0]?.tiedFromPrev) {
           new StaveTie({
             firstNote: null,
             lastNote: staveNotes[0],
@@ -218,41 +284,43 @@
 </script>
 
 <div class={["card", { hidden }]}>
-  {#each card.bars as bar, b (b)}
-    <div class="bar" style:aspect-ratio="{WIDTH} / {height}">
+  {#each rows as row, i (i)}
+    <!-- 同じ小節の続きの段は、区切りの線を点線にする -->
+    <div class={["bar", { continued: i > 0 && rows[i - 1].b === row.b }]} style:aspect-ratio="{WIDTH} / {height}">
       <!-- 再生中の拍の目印 -->
-      {#if activeBeat >= 0 && activeRow === b}
-        <div class="active" style:left="{(xOf(activeBeatInBar * meter.beatTicks) / WIDTH) * 100}%" style:width="{((meter.beatTicks * tickWidth) / WIDTH) * 100}%"></div>
-      {/if}
-
-      <!-- 拍の区切りの線 -->
-      {#each { length: meter.beats - 1 } as _, k (k)}
-        <!-- 読み方の文字に重ならないように、読み方を出すときは線を短くする -->
-        <div class="divider" style:left="{(xOf((k + 1) * meter.beatTicks) / WIDTH) * 100}%" style:bottom="{showReading ? (44 / height) * 100 : 8}%"></div>
+      {#each activeRanges(row) as range (range.from)}
+        <div class="active" style:left="{(xOf(row, range.from) / WIDTH) * 100}%" style:width="{(((range.to - range.from) * tickWidth) / WIDTH) * 100}%"></div>
       {/each}
 
-      <div class="score" style:height="{(SCORE_HEIGHT / height) * 100}%" {@attach drawScore(bar, card.bars[b - 1])}></div>
+      <!-- 拍の区切りの線 -->
+      {#each meter.beatStarts.filter((s) => s > row.from && s < row.to) as start (start)}
+        <!-- 読み方の文字に重ならないように、読み方を出すときは線を短くする -->
+        <div class="divider" style:left="{(xOf(row, start) / WIDTH) * 100}%" style:bottom="{showReading ? (44 / height) * 100 : 8}%"></div>
+      {/each}
+
+      <div class="score" style:height="{(SCORE_HEIGHT / height) * 100}%" {@attach drawScore(row)}></div>
 
       <svg viewBox="0 {SCORE_HEIGHT} {WIDTH} {height - SCORE_HEIGHT}" class="below">
         {#if showMarks}
-          {#each cellsOf(bar.notes) as cell, i (i)}
+          {#each cellsOf(row) as cell, c (c)}
             <text x={cell.x + cell.width / 2} y={SCORE_HEIGHT + 24} class={["mark", { tied: cell.mark === "ー" }]}>{cell.mark}</text>
             <rect x={cell.x + 2} y={SCORE_HEIGHT + 36} width={cell.width - 4} height="26" class="cell" />
             {#if cell.filled}
-              <circle cx={cell.x + cell.width / 2} cy={SCORE_HEIGHT + 49} r="9" />
+              <!-- 狭いマスでは、丸を小さくする -->
+              <circle cx={cell.x + cell.width / 2} cy={SCORE_HEIGHT + 49} r={Math.min(9, cell.width / 2 - 3)} />
             {/if}
           {/each}
         {/if}
 
         {#if showReading}
-          {#each bar.readings as r (r.start)}
-            <text x={xOf(r.start + r.ticks / 2)} y={height - 14} class="reading">{r.text}</text>
+          {#each row.readings as r (r.start)}
+            <text x={xOf(row, r.start + r.ticks / 2)} y={height - 14} class="reading" style:font-size="{fontSizeOf(r)}px">{r.text}</text>
           {/each}
         {/if}
       </svg>
 
       <!-- 先読み：消す拍の上に、ふたをかぶせる（端の拍は余白まで隠す） -->
-      {#each coversOf(b) as cover (cover.beat)}
+      {#each coversOf(row) as cover (cover.beat)}
         <div class={["cover", { now: cover.beat === activeBeat }]} style:left="{cover.left}%" style:width="{cover.width}%"></div>
       {/each}
     </div>
@@ -274,6 +342,9 @@
   }
   .bar + .bar {
     border-top: 2px solid #e4e0d6;
+  }
+  .bar + .bar.continued {
+    border-top: 1px dashed #e4e0d6;
   }
   .active {
     position: absolute;
@@ -326,7 +397,6 @@
     fill: #999;
   }
   .reading {
-    font-size: 24px;
     text-anchor: middle;
   }
   .cell {

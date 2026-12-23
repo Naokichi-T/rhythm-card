@@ -51,7 +51,7 @@
   /** 先読みで消す拍の範囲 */
   const erase = $derived.by(() => {
     if (!tapping || !settings.readAhead || demo || activeBeat < 0) return null;
-    const beats = card.total / card.meter.beatTicks;
+    const beats = card.bars.length * card.meter.beats.length;
     // 最後の拍では、そこだけを消して、次の周の頭が見えるようにする
     if (activeBeat === beats - 1) return { from: activeBeat, to: beats };
     return { from: 0, to: activeBeat + 1 };
